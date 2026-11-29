@@ -121,6 +121,7 @@ _ASSET_TLDS = frozenset(
         "json",
         "whl",
         "gz",
+        "swift",
     }
 )
 _NAME_TOKEN_RE = re.compile(r"\b[A-Z][a-z]{2,20}\b")

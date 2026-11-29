@@ -21,18 +21,20 @@ Fix one of those upstream first, then copy it here.
 `tools/docs_only.py` and `tools/hygiene_words.txt` match the-mill
 `release/0.8.19` (`5112bf7c`), which has `cursor` on the desk-word
 allowlist. The-mill main gets that when the release lands.
-`tools/check_pack.py` is that copy plus `command`, `json` and
-`newtonsoft` on the desk-word allowlist (the human's call: product and
-command names pass mid-line), until the same words land upstream.
+`tools/check_pack.py` is that copy plus `command`, `json`,
+`newtonsoft`, the rco product, language, and role desk words, and every rco language name (shipped and upcoming)
+(the human's call: product and command names pass mid-line), until the
+same words land upstream. `swift` is an asset suffix, so a SwiftPM
+manifest name is not an email.
 
 | File | Copied from | sha256 |
 | --- | --- | --- |
 | `tools/check_pr_text.py` | lives here; moved from the-mill (card 1336) | `78105dd3...` |
 | `tools/check_validator_pass.py` | lives here; moved from the-mill (card 1336) | `3e5bb9aa...` |
-| `tools/check_pack.py` | the-mill `5112bf7c`, plus `command`, `json`, `newtonsoft` on the desk-word allowlist | `10c74243...` |
+| `tools/check_pack.py` | the-mill `5112bf7c`, plus `command`, `json`, `newtonsoft`, rco desk words, and rco language names; `swift` asset suffix | `11c8e600...` |
 | `tools/docs_only.py` | the-mill `5112bf7c` | `e6863fc3...` |
-| `tools/hygiene_words.txt` | the-mill `5112bf7c` | `e9bff478...` |
-| `tools/check_hygiene.py` | repo-context-optimizer `4570220d` | `f2b8ec7d...` |
+| `tools/hygiene_words.txt` | the-mill `5112bf7c`, plus rco desk words and rco language names | `70126d82...` |
+| `tools/check_hygiene.py` | repo-context-optimizer `4570220d`, plus `swift` asset suffix | `546a1468...` |
 
 ## Turn on the shared checks in a new public repo
 
