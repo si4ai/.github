@@ -4,4 +4,4 @@
 roles = ["auditor", "builder", "validator", "desk", "gardener"]
 words_file = "ci/hygiene_words.txt"
 # Ordinary words this repo's prose uses title-cased, on top of words_file.
-words = ["block", "copied", "fails", "heading", "link", "org", "planned", "releases", "reusable", "risks", "turn"]
+words = ["block", "copied", "fails", "heading", "link", "newtonsoft", "org", "planned", "releases", "reusable", "risks", "turn"]
