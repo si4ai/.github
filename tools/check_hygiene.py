@@ -132,6 +132,9 @@ _LINE_START_RE = re.compile(
 _SENTENCE_START_RE = re.compile(
     r"(?<=[.!?])[\"')\]]*[ \t]+([A-Z][a-z]{2,20})\b"
 )
+_TABLE_SEP_RE = re.compile(
+    r"^[ \t]*\+?[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\r?$"
+)
 _LOWER_WORD_RE = re.compile(r"\b[a-z]{3,21}\b")
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----")
 _AWS_ID_RE = re.compile(
@@ -381,6 +384,27 @@ def ordinary_words(
     return allow, vocab
 
 
+def _table_header_token_starts(text: str) -> set[int]:
+    """Offsets of Title Case tokens on a Markdown table header row.
+
+    A header row is the line immediately before a table separator.
+    Used on file text and on a commit's added lines (the `+` prefix
+    is already stripped; a merge commit can still leave a leading `+`).
+    Data-row cells, ATX headings, mermaid labels and mid-line prose
+    are not header rows.
+    """
+    starts: set[int] = set()
+    pos = 0
+    lines = text.split("\n")
+    n = len(lines)
+    for i, line in enumerate(lines):
+        if i + 1 < n and _TABLE_SEP_RE.match(lines[i + 1]):
+            for m in _NAME_TOKEN_RE.finditer(line):
+                starts.add(pos + m.start())
+        pos += len(line) + 1
+    return starts
+
+
 def text_has_personal_name_token(text: str, allow: set[str], vocab: set[str]) -> bool:
     if not text:
         return False
@@ -390,10 +414,15 @@ def text_has_personal_name_token(text: str, allow: set[str], vocab: set[str]) ->
         for m in rx.finditer(text)
         if m.group(1).casefold() in vocab
     }
+    header = _table_header_token_starts(text)
     for match in _NAME_TOKEN_RE.finditer(text):
-        if match.start() in starts:
+        word = match.group(0)
+        at = match.start()
+        if at in starts:
             continue
-        if match.group(0).casefold() not in allow:
+        if at in header and word.casefold() in vocab:
+            continue
+        if word.casefold() not in allow:
             return True
     return False
 
