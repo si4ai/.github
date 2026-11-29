@@ -119,6 +119,12 @@ class BotAuthorFixtures(unittest.TestCase):
         r = self.run_event(pr_event("opened", span, "si4ai-builder[bot]", "Bot"))
         self.assertEqual(r.returncode, 1, "code span: " + r.stdout + r.stderr)
 
+    def test_mid_line_command_newtonsoft_json_pass(self):
+        """The human's call: product and command names Command, Newtonsoft and Json pass mid-line."""
+        body = "## Brief\nAdd the shared checks.\n\nThe C# spec reads Command and Newtonsoft Json names.\n"
+        r = self.run_event(pr_event("opened", body, "si4ai-builder[bot]", "Bot"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 class TemplateFixture(unittest.TestCase):
     def test_org_template_passes_pr_text(self):
         import json
