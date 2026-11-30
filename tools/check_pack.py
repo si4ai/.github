@@ -459,43 +459,6 @@ _TABLE_SEP_RE = re.compile(
 _FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
 
 
-_PREFIXES = ("un",)
-_SUFFIXES = ("ing", "ed", "es", "s", "d")
-_MIN_ROOT = 4
-
-
-def is_ordinary_start_word(word: str, vocab: set[str] | frozenset[str]) -> bool:
-    """True when word, at a sentence start, is an ordinary word of the tree.
-
-    The lower-case form is in vocab, or it is a vocab word of at least four
-    letters with an "ing", "ed", "es", "s" or "d" suffix (a doubled last
-    consonant or a dropped "e" put back), optionally behind an "un" prefix.
-    The four-letter floor keeps a name-shaped token off a short unrelated
-    root: re + yes, red + ding and red + ing do not count. No other prefix
-    is taken off.
-    """
-    w = word.casefold()
-    if w in vocab:
-        return True
-    roots = [w]
-    for p in _PREFIXES:
-        if w.startswith(p) and len(w) - len(p) >= _MIN_ROOT:
-            roots.append(w[len(p):])
-    for root in roots:
-        if root != w and root in vocab:
-            return True
-        for suf in _SUFFIXES:
-            if not root.endswith(suf):
-                continue
-            stem = root[: -len(suf)]
-            cands = {stem, stem + "e"}
-            if len(stem) >= 2 and stem[-1] == stem[-2]:
-                cands.add(stem[:-1])
-            if any(len(c) >= _MIN_ROOT and c in vocab for c in cands):
-                return True
-    return False
-
-
 def heading_line_indexes(lines: list[str]) -> set[int]:
     """the indexes of markdown heading and table header lines in lines.
 
@@ -598,7 +561,7 @@ def text_has_personal_name_token(
         m.start(1)
         for rx in (_LINE_START_RE, _SENTENCE_START_RE)
         for m in rx.finditer(text)
-        if is_ordinary_start_word(m.group(1), vocab)
+        if m.group(1).casefold() in vocab
     }
     heading_at = _heading_token_starts(text)
     if title:
@@ -608,7 +571,7 @@ def text_has_personal_name_token(
         word = match.group(0).casefold()
         if match.start() in starts:
             continue
-        if (heading or match.start() in heading_at) and is_ordinary_start_word(word, vocab):
+        if (heading or match.start() in heading_at) and word in vocab:
             continue
         if word not in DESK_WORD_ALLOWLIST:
             return True

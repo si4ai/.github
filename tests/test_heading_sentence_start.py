@@ -120,11 +120,12 @@ if __name__ == "__main__":
 
 
 # The first word of a bullet item is a sentence start too: "-", "*", "+",
-# "1." and "1)" items, nested or indented, and task-list boxes. An inflected
-# form of an ordinary word ("un"/"re" prefix, "ing"/"ed"/"s" suffix) is
-# ordinary there; a made-up name is not.
-B_VOCAB = {"block", "bump", "job", "case", "prep", "only", "the", "version", "ran"}
-BW = {w: w.capitalize() for w in ("unblocked", "bumping", "case", "job", "blocks")}
+# "1." and "1)" items, nested or indented, and task-list boxes. The
+# ordinary-word test is the exact lower-case form in the tree; no word is
+# cut (the human): an inflected form whose exact form is not in the tree
+# still flags.
+B_VOCAB = {"unblocked", "bumping", "blocks", "job", "case", "prep", "only", "the", "version", "ran"}
+BW = {w: w.capitalize() for w in ("unblocked", "bumping", "case", "job", "blocks", "reblocks")}
 BW["name"] = W["name"]
 
 BULLET_PASS = {
@@ -142,6 +143,7 @@ BULLET_FAIL = {
     "name at bullet start": "- {name} ran\n",
     "name after task box": "- [ ] {name} ran\n",
     "inflected word mid-line": "the {bumping} ran\n",
+    "inflected form not in tree": "- {reblocks} ran\n",
     "name at numbered start": "1. {name} ran\n",
 }
 BULLET_PASS = {k: v.format(**BW) for k, v in BULLET_PASS.items()}
@@ -170,9 +172,9 @@ class BulletStart(unittest.TestCase):
                     self.assertTrue(check(text))
 
 
-# A name-shaped token must not reach a short unrelated root through the
-# inflection rule (validator letter 7492, D1): "re" + "yes" and "red" +
-# "ding" / "ing" keep flagging wherever a sentence start is read. The
+# A name-shaped token must not pass through a cut-down root (validator
+# letter 7492, D1): "re" + "yes" and "red" + "ding" / "ing" keep flagging
+# wherever a sentence start is read, even when the short roots are ordinary. The
 # tokens are joined at run time so the tree never holds them lower-case.
 N_VOCAB = {"yes", "red", "notes", "from", "owner", "review", "fixed", "it", "to"}
 SURNAMES = ["re" + "yes", "red" + "ding", "red" + "ing"]
@@ -205,12 +207,15 @@ class ShortRootNames(unittest.TestCase):
                     with self.subTest(tool=tool, name=raw, place=place):
                         self.assertTrue(check(text))
 
-    def test_long_root_still_inflects(self) -> None:
-        c = {w: w.capitalize() for w in ("bumping", "unblocked", "updated", "reblocked")}
-        self.assertTrue(check_pack.is_ordinary_start_word(c["bumping"], {"bump"}))
-        self.assertTrue(check_pack.is_ordinary_start_word(c["unblocked"], {"block"}))
-        self.assertTrue(check_hygiene.is_ordinary_start_word(c["updated"], {"update"}))
-        self.assertFalse(check_pack.is_ordinary_start_word(c["reblocked"], {"block"}))
+    def test_no_word_is_cut(self) -> None:
+        c = {w: w.capitalize() for w in ("bumping", "unblocked", "updated")}
+        roots = {"bump", "block", "blocked", "update", "it"}
+        for word in c.values():
+            with self.subTest(word=word):
+                self.assertTrue(check_pack.text_has_personal_name_token(word + " it\n", roots))
+                self.assertTrue(
+                    check_hygiene.text_has_personal_name_token(word + " it\n", ALLOW, roots)
+                )
 
 
 # Titles are Title Case: every ordinary word in a PR title (or a commit
