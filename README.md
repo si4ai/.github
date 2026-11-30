@@ -12,24 +12,30 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
 | `tools/` | The scripts the workflows run. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
+| `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
 
-The scripts are byte-identical copies, except `tools/check_pr_text.py`
-and `tools/check_pack.py`.
-Until the source repos call these workflows themselves, fix a script
-upstream first, then copy it here.
+`tools/check_pr_text.py` and `tools/check_validator_pass.py` live only
+here: the-mill calls these workflows and runs its tests against this
+copy at the pin (the-mill card 1336, PR #535 onto `release/0.8.19`). The other scripts are still copies.
+Fix one of those upstream first, then copy it here.
 
-Both diverge from the-mill `2c8e08e7` until the upstream fix (the-mill
-card 1334) lands: in `tools/check_pr_text.py` the name-token rule skips
-only dependabot-authored titles and bodies, not every bot account, and
-`tools/check_pack.py` adds `cursor` to the desk-word allowlist.
+`tools/docs_only.py` and `tools/hygiene_words.txt` match the-mill
+`release/0.8.19` (`5112bf7c`), which has `cursor` on the desk-word
+allowlist. The-mill main gets that when the release lands.
+`tools/check_pack.py` is that copy plus `command`, `json`,
+`newtonsoft`, the rco product, language, and role desk words, and every rco language name (shipped and upcoming)
+(the human's call: product and command names pass mid-line), until the
+same words land upstream. `swift` is an asset suffix, so a SwiftPM
+manifest name is not an email.
 
 | File | Copied from | sha256 |
 | --- | --- | --- |
-| `tools/check_pr_text.py` | the-mill `2c8e08e7`, plus the dependabot-only skip | `b2478f97...` |
-| `tools/check_pack.py` | the-mill `2c8e08e7`, plus `cursor` on the desk-word allowlist | `b4d0ce28...` |
-| `tools/docs_only.py` | the-mill `2c8e08e7` | `e6863fc3...` |
-| `tools/hygiene_words.txt` | the-mill `2c8e08e7` | `e9bff478...` |
-| `tools/check_hygiene.py` | repo-context-optimizer `4570220d` | `f2b8ec7d...` |
+| `tools/check_pr_text.py` | lives here; moved from the-mill (card 1336) | `78105dd3...` |
+| `tools/check_validator_pass.py` | lives here; moved from the-mill (card 1336) | `3e5bb9aa...` |
+| `tools/check_pack.py` | the-mill `5112bf7c`, plus `command`, `json`, `newtonsoft`, rco desk words, and rco language names; `swift` asset suffix | `11c8e600...` |
+| `tools/docs_only.py` | the-mill `5112bf7c` | `e6863fc3...` |
+| `tools/hygiene_words.txt` | the-mill `5112bf7c`, plus rco desk words and rco language names | `70126d82...` |
+| `tools/check_hygiene.py` | repo-context-optimizer `4570220d`, plus `swift` asset suffix | `546a1468...` |
 
 ## Turn on the shared checks in a new public repo
 

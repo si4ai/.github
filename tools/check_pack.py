@@ -277,7 +277,7 @@ _PLACEHOLDER_EMAIL_DOMAINS = frozenset(
 _PLACEHOLDER_EMAIL_TLDS = frozenset({"example", "test", "invalid", "localhost"})
 # name@2x.png and similar asset names are not addresses.
 _ASSET_TLDS = frozenset(
-    {"png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "js", "mjs", "css", "py", "md", "txt", "json", "whl", "gz"}
+    {"png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "js", "mjs", "css", "py", "md", "txt", "json", "whl", "gz", "swift"}
 )
 
 
@@ -323,67 +323,67 @@ def text_has_personal_email(text: str) -> bool:
 # compare only; never a list of personal names.
 DESK_WORD_ALLOWLIST = frozenset(
     {
-        "add", "address", "admin", "after", "against", "agent",
-        "agents", "all", "also", "and", "another", "any",
+        "across", "add", "address", "admin", "after", "against", "agent",
+        "agents", "alamofire", "all", "also", "and", "another", "any",
         "apache", "api", "apply", "archive", "assert", "async",
-        "auth", "aws", "before", "below", "between", "body",
+        "auditor", "auth", "aws", "base", "before", "below", "between", "body",
         "book", "both", "branch", "bridge", "brief", "briefed",
         "briefings", "briefs", "build", "builder", "bump", "but",
-        "by", "cache", "call", "card", "cards", "change",
-        "changes", "changelog", "check", "cherry", "claim", "claims", "class",
-        "clean", "client", "clip", "close", "code", "cold",
-        "column", "columns", "commit", "commits", "compare", "conflict",
-        "conflicts", "connect", "connection", "correct", "count", "counts",
-        "create", "cursor", "cut", "data", "db", "default", "delete",
-        "design", "desk", "desks", "docs", "doctrine", "document",
-        "documentation", "dogfood", "drop", "each", "edge", "else",
+        "by", "cache", "call", "card", "cards", "case", "change",
+        "changed", "changes", "changelog", "check", "cherry", "children", "claim", "claims", "class",
+        "clean", "client", "clip", "close", "cobol", "code", "cold", "command",
+        "column", "columns", "commit", "commits", "compare", "concurrency", "conflict",
+        "conflicts", "connect", "connection", "constants", "cop", "correct", "count", "counts",
+        "cplusplus", "cpp", "create", "csharp", "css", "cursor", "cut", "data", "db", "default", "delete",
+        "depth", "design", "desk", "desks", "did", "docs", "doctrine", "document",
+        "documentation", "dogfood", "drop", "dynamic", "each", "edge", "edges", "else",
         "email", "empty", "end", "entry", "error", "errors",
         "every", "evidence", "example", "expect", "fail", "false",
-        "fastapi", "fetch", "few", "file", "files", "find",
+        "fastapi", "fetch", "few", "file", "files", "find", "findable",
         "first", "fix", "fixtures", "flag", "floor", "focus", "follow",
-        "for", "from", "front", "full", "function", "functions",
-        "garden", "gardener", "get", "git", "gitlab", "given",
-        "glance", "go", "graph", "graphs", "group", "high",
+        "for", "forest", "from", "front", "full", "function", "functions",
+        "garden", "gardener", "gemfile", "get", "git", "gitlab", "given",
+        "glance", "go", "golang", "graph", "graphs", "group", "high",
         "hold", "holds", "home", "host", "hosts", "how",
         "however", "http", "https", "hygiene", "install", "into",
-        "issue", "issues", "item", "items", "its", "join",
-        "keep", "key", "label", "labels", "lan", "large",
-        "last", "later", "least", "left", "letter", "letters",
+        "issue", "issues", "item", "items", "its", "java", "javascript", "join", "json",
+        "keep", "key", "kotlin", "label", "labels", "lan", "languages", "large",
+        "last", "later", "layout", "least", "left", "letter", "letters",
         "like", "linux", "list", "load", "local", "lock",
         "log", "loop", "loops", "mail", "main", "make",
-        "mark", "measure", "merge", "message", "messages", "mill",
+        "mark", "markdown", "measure", "merge", "message", "messages", "mill",
         "miss", "move", "must", "mysql", "name", "names",
-        "need", "new", "next", "node", "none", "not",
+        "need", "new", "newtonsoft", "next", "node", "none", "not",
         "note", "notes", "now", "null", "object", "objects",
         "off", "office", "one", "only", "open", "opened",
         "option", "options", "ord", "order", "other", "out",
-        "over", "own", "pack", "page", "pane", "panel",
+        "over", "own", "pack", "package", "page", "pane", "panel",
         "parent", "part", "pass", "path", "paths", "peek",
-        "pending", "per", "performance", "personal", "placeholder", "plan",
-        "plans", "poll", "port", "power", "print", "private",
+        "pending", "per", "performance", "personal", "php", "placeholder", "plan",
+        "plans", "podfile", "poll", "port", "power", "powershell", "print", "private",
         "project", "projects", "public", "pull", "push", "python",
-        "query", "read", "readme", "ready", "record", "records",
-        "refuse", "regression", "release", "reply", "report", "request", "requests",
-        "require", "reset", "result", "results", "return", "review",
+        "query", "rakefile", "read", "readme", "ready", "record", "records",
+        "refuse", "regression", "release", "render", "reply", "report", "request", "requests",
+        "require", "reset", "resolver", "response", "result", "results", "return", "review",
         "rewrite", "right", "role", "room", "rooms", "root",
-        "row", "rows", "run", "same", "say", "scan",
-        "score", "script", "see", "select", "send", "session",
-        "set", "several", "ship", "shipper", "show", "since",
-        "skip", "small", "some", "speech", "sql", "start",
-        "status", "still", "stop", "string", "stub", "such",
-        "summary", "sync", "table", "tables", "tag", "tags",
-        "take", "task", "test", "tests", "text", "than",
+        "row", "rows", "ruby", "run", "rust", "same", "say", "scan",
+        "scanner", "score", "script", "see", "select", "send", "session",
+        "set", "several", "shell", "ship", "shipper", "show", "since",
+        "skip", "small", "some", "sources", "speech", "sql", "start",
+        "status", "still", "stop", "string", "stub", "style", "such",
+        "summary", "swift", "sync", "table", "tables", "tag", "tags",
+        "take", "target", "task", "test", "tests", "text", "than",
         "that", "the", "their", "them", "then", "there",
         "these", "they", "this", "those", "thread", "through",
         "tip", "title", "todo", "todos", "token", "tokens",
         "tool", "tools", "top", "trail", "tree", "true",
-        "try", "type", "under", "unit", "until", "update",
+        "try", "type", "typescript", "under", "unit", "unreleased", "until", "update",
         "updates", "use", "used", "user", "users", "using",
         "validator", "value", "values", "verb", "verbs", "version",
         "via", "view", "wait", "wall", "want", "warm",
         "when", "where", "which", "while", "who", "why",
         "will", "windows", "with", "without", "work", "write",
-        "yes", "yet", "you", "your",
+        "xcode", "yes", "yet", "you", "your",
     }
 )
 
@@ -429,16 +429,85 @@ NAME_TOKEN_REVIEWED = frozenset(
 
 # The first word of a line, after an optional bullet, list number, card
 # number ("- ", "1. ", "2) ", "#338 ", "1273 ", "1273: ") or Markdown heading
-# marks ("# " to "###### "). Sentence case puts a capital there. A bare card
+# marks ("# " to "###### "), and a task-list box ("- [ ] ", "- [x] ") after a
+# bullet, then an optional emphasis opener ("**What changed:**"). Sentence
+# case puts a capital there. A bare card
 # number is included so a GitHub merge body that copies a "1273 verb ..."
 # title gets the same line-start rule as #338.
-_LINE_START_RE = re.compile(r"^[ \t]*(?:(?:[-*+>]|\d+[.)]|#?\d+:?|#{1,6})[ \t]+)*([A-Z][a-z]{2,20})\b", re.MULTILINE)
+_LINE_START_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+>]|\d+[.)]|#?\d+:?|#{1,6})[ \t]+(?:\[[ xX]\][ \t]+)?)*\*{0,3}([A-Z][a-z]{2,20})\b",
+    re.MULTILINE,
+)
 # The first word of a sentence inside a line: after ".", "!" or "?" (and an
-# optional closing quote or bracket) and a space. Sentence case puts a capital
+# optional closing quote, bracket or emphasis mark) and a space, then an
+# optional emphasis opener. Sentence case puts a capital
 # there too, mid-line (#724: "... under 2 KB. Live 0.7.14, ...").
-_SENTENCE_START_RE = re.compile(r"(?<=[.!?])[\"')\]]*[ \t]+([A-Z][a-z]{2,20})\b")
+_SENTENCE_START_RE = re.compile(r"(?<=[.!?])[\"')\]*]*[ \t]+\*{0,3}([A-Z][a-z]{2,20})\b")
 _WORDS_FILE = Path(__file__).resolve().parent / "hygiene_words.txt"
 _LOWER_WORD_RE = re.compile(r"\b[a-z]{3,21}\b")
+
+# Markdown heading and table header lines. Sentence case and Title Case both
+# put capitals there, so each Title Case token on such a line takes the same
+# ordinary-word (vocab) test as a line start: an ATX heading ("# " to
+# "###### "), the text line above a setext underline ("===" or "---"), and a
+# table header row (the line above a "| --- | --- |" separator). Fenced code
+# blocks (mermaid labels too) are skipped. Data rows, a capital after a
+# colon, definition lists, link-reference labels and HTML headings are not
+# start lines and keep the allow-list rule.
+_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}#{1,6}[ \t]+\S")
+_SETEXT_UNDERLINE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(?:=+|-+)[ \t]*\r?$")
+_TABLE_SEP_RE = re.compile(
+    r"^[ \t]*\+?[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\r?$"
+)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def heading_line_indexes(lines: list[str]) -> set[int]:
+    """the indexes of markdown heading and table header lines in lines.
+
+    Read on file text and on a commit's added lines (the "+" prefix is
+    stripped; a merge commit can still leave one, so an optional leading
+    "+" is accepted).
+    """
+    in_fence = ""
+    fenced = [False] * len(lines)
+    for i, line in enumerate(lines):
+        m = _FENCE_RE.match(line)
+        if in_fence:
+            fenced[i] = True
+            if m and m.group(1)[0] == in_fence[0] and len(m.group(1)) >= len(in_fence):
+                in_fence = ""
+            continue
+        if m:
+            fenced[i] = True
+            in_fence = m.group(1)
+    out: set[int] = set()
+    for i, line in enumerate(lines):
+        if fenced[i] or not line.strip():
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) and not fenced[i + 1] else ""
+        if _ATX_HEADING_RE.match(line):
+            out.add(i)
+        elif nxt and _TABLE_SEP_RE.match(nxt) and "|" in line:
+            out.add(i)
+        elif nxt and _SETEXT_UNDERLINE_RE.match(nxt) and not _TABLE_SEP_RE.match(line):
+            out.add(i)
+    return out
+
+
+def _heading_token_starts(text: str) -> set[int]:
+    """Offsets of Title Case tokens on Markdown heading and table header lines."""
+    lines = text.split("\n")
+    heads = heading_line_indexes(lines)
+    starts: set[int] = set()
+    pos = 0
+    for i, line in enumerate(lines):
+        if i in heads:
+            for tok in _NAME_TOKEN_RE.finditer(line):
+                starts.add(pos + tok.start())
+        pos += len(line) + 1
+    return starts
+
 
 
 def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str]:
@@ -468,15 +537,28 @@ def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str
     return words
 
 
-def text_has_personal_name_token(text: str, vocab: set[str] | frozenset[str] = frozenset()) -> bool:
+def text_has_personal_name_token(
+    text: str,
+    vocab: set[str] | frozenset[str] = frozenset(),
+    *,
+    heading: bool = False,
+    title: bool = False,
+    allow: set[str] | frozenset[str] = frozenset(),
+) -> bool:
     """True when text holds a Title-cased Latin token off the desk-word allow-list.
 
     The first word of a line (after a bullet, list number, card number or
     Markdown heading marks) also passes when its lower-case form is in vocab,
     the ordinary words of the tree (#338). So does the first word of a
-    sentence inside a line, after ". ", "! " or "? " (#724). Any other
+    sentence inside a line, after ". ", "! " or "? " (#724), and every
+    token on a Markdown heading or table header line. Any other
     mid-line token keeps the allow-list rule only, and a token whose
     lower-case form is not an ordinary word fails at any position.
+    heading=True says text is one heading or table header line cut from a
+    longer text (the PR text check reads line by line). title=True says the
+    first line is a title (a PR title or a commit subject), Title Case by
+    convention, so each of its tokens takes the vocab test too. allow adds
+    the calling repo's own word file to the allow-list (the PR text check).
     """
     if not text:
         return False
@@ -486,10 +568,17 @@ def text_has_personal_name_token(text: str, vocab: set[str] | frozenset[str] = f
         for m in rx.finditer(text)
         if m.group(1).casefold() in vocab
     }
+    heading_at = _heading_token_starts(text)
+    if title:
+        first = text.split("\n", 1)[0]
+        heading_at |= {m.start() for m in _NAME_TOKEN_RE.finditer(first)}
     for match in _NAME_TOKEN_RE.finditer(text):
+        word = match.group(0).casefold()
         if match.start() in starts:
             continue
-        if match.group(0).casefold() not in DESK_WORD_ALLOWLIST:
+        if (heading or match.start() in heading_at) and word in vocab:
+            continue
+        if word not in DESK_WORD_ALLOWLIST and word not in allow:
             return True
     return False
 
@@ -1135,7 +1224,7 @@ def _message_fails(
         fails.append(f"email outside placeholder domains in {where}")
     for cred_kind in credential_kinds(body):
         fails.append(f"credential shape ({cred_kind}) in {where}")
-    if not bot and text_has_personal_name_token(name_scan_text(author, body), vocab):
+    if not bot and text_has_personal_name_token(name_scan_text(author, body), vocab, title=True):
         fails.append(f"personal name token in {where}")
     return fails
 
@@ -1354,7 +1443,7 @@ def scan_git_messages(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
             rev in name_revs
             and rev not in NAME_TOKEN_REVIEWED
             and not bot
-            and text_has_personal_name_token(name_scan_text(author, body), vocab)
+            and text_has_personal_name_token(name_scan_text(author, body), vocab, title=True)
         ):
             fails.append(f"personal name token in git commit {rev[:12]}")
     return fails
@@ -1394,7 +1483,7 @@ def scan_head_message(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
         fails.append(f"email outside placeholder domains in {where}")
     for cred_kind in credential_kinds(body):
         fails.append(f"credential shape ({cred_kind}) in {where}")
-    if not bot and text_has_personal_name_token(name_scan_text(author, body), ordinary_words(root)):
+    if not bot and text_has_personal_name_token(name_scan_text(author, body), ordinary_words(root), title=True):
         fails.append(f"personal name token in {where}")
     return fails
 

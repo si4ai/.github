@@ -20,6 +20,14 @@ TOOLS = HERE.parent / "tools"
 FIX = HERE / "fixtures"
 
 
+def cp_email(text: str) -> bool:
+    import sys
+    sys.path.insert(0, str(TOOLS))
+    import check_hygiene
+    import check_pack
+    return check_pack.text_has_personal_email(text) or check_hygiene.text_has_personal_email(text)
+
+
 def pr_text(event: Path) -> subprocess.CompletedProcess:
     env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event))
     return subprocess.run(
@@ -89,6 +97,14 @@ class BotAuthorFixtures(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("name-token rule skipped: dependabot-authored body", r.stdout)
 
+    def test_dependabot_lookalike_bot_is_scanned(self):
+        """Validator W2: only the exact dependabot[bot] login skips the name rule."""
+        for login in ("dependabot-preview[bot]", "dependabot-fan[bot]", "Dependabot[bot]"):
+            r = self.run_event(pr_event("opened", NAME_BODY, login, "Bot"))
+            self.assertEqual(r.returncode, 1, login + r.stdout + r.stderr)
+            self.assertIn("PR #84 body:4: personal name token", r.stderr)
+            self.assertNotIn("name-token rule skipped", r.stdout)
+
     def test_user_named_like_dependabot_is_scanned(self):
         r = self.run_event(pr_event("opened", NAME_BODY, "dependabot-fan", "User"))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -110,6 +126,37 @@ class BotAuthorFixtures(unittest.TestCase):
         span = body.replace(tool, "`" + tool + "`")
         r = self.run_event(pr_event("opened", span, "si4ai-builder[bot]", "Bot"))
         self.assertEqual(r.returncode, 1, "code span: " + r.stdout + r.stderr)
+
+    def test_mid_line_command_newtonsoft_json_pass(self):
+        """The human's call: product and command names Command, Newtonsoft and Json pass mid-line."""
+        body = "## Brief\nAdd the shared checks.\n\nThe C# spec reads Command and Newtonsoft Json names.\n"
+        r = self.run_event(pr_event("opened", body, "si4ai-builder[bot]", "Bot"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+    def test_mid_line_rco_desk_words_pass(self):
+        """RCO PR bodies: product, language, role, and ordinary words that failed mid-line."""
+        body = (
+            "## Brief\nAdd the shared checks.\n\n"
+            "Add Ruby and Swift. Cop Style Base Children. "
+            "Gemfile Rakefile Package Podfile Xcode Alamofire. "
+            "Resolver Sources Target Tests Response Concurrency. "
+            "Forest Auditor Unreleased Languages. "
+            "Across Changed Depth Dynamic Edges Constants Layout Render Scanner. "
+            "Javascript Typescript Python Rust Java Kotlin Php Css Sql "
+            "Shell Powershell Go Cobol Cpp Cplusplus Csharp Ruby Swift.\n"
+        )
+        r = self.run_event(pr_event("opened", body, "si4ai-builder[bot]", "Bot"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_package_swift_manifest_is_not_an_email(self):
+        """SwiftPM versioned manifest name is a file, not an email."""
+        text = "Package@swift-6.0.swift and Package@swift-5.9.swift"
+        self.assertFalse(cp_email(text))
+        body = "## Brief\nAdd the shared checks.\n\nBuild files include Package@swift-6.0.swift.\n"
+        r = self.run_event(pr_event("opened", body, "si4ai-builder[bot]", "Bot"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 class TemplateFixture(unittest.TestCase):
     def test_org_template_passes_pr_text(self):
