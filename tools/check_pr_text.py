@@ -34,6 +34,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_hygiene as ch  # noqa: E402
 import check_pack as cp  # noqa: E402
 import docs_only  # noqa: E402
 
@@ -71,12 +72,33 @@ def bot_name_token_skipped(texts: list[tuple]) -> bool:
     )
 
 
+def repo_words(root: Path | None = None) -> frozenset[str]:
+    """The calling repo's own allow-list words, read as the hygiene gate reads them.
+
+    tools/hygiene_words.txt (or the words_file in ci/hygiene.toml) plus that
+    config's extra words, from the checked-out caller tree. No file adds
+    nothing; an unreadable config adds nothing, which is stricter, never looser.
+    """
+    root = root or cp.mill_root()
+    try:
+        cfg = ch.load_hygiene_config(root)
+    except OSError:
+        return frozenset()
+    path = Path(cfg.words_file)
+    if not path.is_absolute():
+        path = root / path
+    words = ch.load_word_file(path)
+    words.update(w.casefold() for w in cfg.extra_words if w)
+    return frozenset(words)
+
+
 def kinds(
     text: str,
     *,
     name_token: bool = False,
     vocab: set[str] | frozenset[str] | None = None,
     title: bool = False,
+    allow: set[str] | frozenset[str] = frozenset(),
 ) -> list[tuple[int, str]]:
     """(line, kind) for every rule hit in text.
 
@@ -96,7 +118,9 @@ def kinds(
             out.append((i, "email outside placeholder domains"))
         for kind in cp.credential_kinds(ln):
             out.append((i, f"credential shape ({kind})"))
-        if name_token and cp.text_has_personal_name_token(ln, words, heading=title or i - 1 in heads):
+        if name_token and cp.text_has_personal_name_token(
+            ln, words, heading=title or i - 1 in heads, allow=allow
+        ):
             out.append((i, "personal name token"))
     return out
 
@@ -105,20 +129,25 @@ def scan(
     texts: list[tuple[str, str]],
     *,
     vocab: set[str] | frozenset[str] | None = None,
+    allow: set[str] | frozenset[str] | None = None,
 ) -> list[str]:
     """texts is [(where, text)]; returns report lines, never the text.
+
+    allow defaults to the calling repo's word file (repo_words), the same
+    words its hygiene gate allows mid-line; they count as ordinary words too.
 
     Title and body fields also run the commit-msg name-token rule (card 937),
     unless dependabot is the author (user.type Bot, dependabot login); then that
     rule is skipped and a visible note is printed. Comments and reviews keep the generic rules only.
     """
-    words = vocab if vocab is not None else cp.ordinary_words()
+    extra = allow if allow is not None else repo_words()
+    words = (vocab if vocab is not None else cp.ordinary_words()) | extra
     out: list[str] = []
     for item in texts:
         where, text, bot = _unpack(item)
         use_name = _name_token_field(where) and not bot
         for line, kind in kinds(
-            text, name_token=use_name, vocab=words, title=where.endswith(" title")
+            text, name_token=use_name, vocab=words, title=where.endswith(" title"), allow=extra
         ):
             out.append(f"{where}:{line}: {kind}")
     return out
