@@ -12,6 +12,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
 | `tools/` | The scripts the workflows run. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
+| `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
 
 `tools/check_pr_text.py` and `tools/check_validator_pass.py` live only
 here: the-mill calls these workflows and runs its tests against this
