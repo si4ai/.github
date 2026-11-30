@@ -76,8 +76,13 @@ def kinds(
     *,
     name_token: bool = False,
     vocab: set[str] | frozenset[str] | None = None,
+    title: bool = False,
 ) -> list[tuple[int, str]]:
-    """(line, kind) for every rule hit in text."""
+    """(line, kind) for every rule hit in text.
+
+    title=True: text is a title (Title Case by convention), so every line is
+    read like a heading line.
+    """
     out: list[tuple[int, str]] = []
     words = vocab if vocab is not None else frozenset()
     lines = (text or "").splitlines()
@@ -91,7 +96,7 @@ def kinds(
             out.append((i, "email outside placeholder domains"))
         for kind in cp.credential_kinds(ln):
             out.append((i, f"credential shape ({kind})"))
-        if name_token and cp.text_has_personal_name_token(ln, words, heading=i - 1 in heads):
+        if name_token and cp.text_has_personal_name_token(ln, words, heading=title or i - 1 in heads):
             out.append((i, "personal name token"))
     return out
 
@@ -112,7 +117,9 @@ def scan(
     for item in texts:
         where, text, bot = _unpack(item)
         use_name = _name_token_field(where) and not bot
-        for line, kind in kinds(text, name_token=use_name, vocab=words):
+        for line, kind in kinds(
+            text, name_token=use_name, vocab=words, title=where.endswith(" title")
+        ):
             out.append(f"{where}:{line}: {kind}")
     return out
 

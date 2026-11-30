@@ -150,34 +150,39 @@ _TABLE_SEP_RE = re.compile(
 _FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
 
 
-_PREFIXES = ("un", "re", "pre", "non")
+_PREFIXES = ("un",)
 _SUFFIXES = ("ing", "ed", "es", "s", "d")
+_MIN_ROOT = 4
 
 
 def is_ordinary_start_word(word: str, vocab: set[str] | frozenset[str]) -> bool:
     """True when word, at a sentence start, is an ordinary word of the tree.
 
-    The lower-case form is in vocab, or an inflected form of a vocab word:
-    an "un", "re", "pre" or "non" prefix and an "ing", "ed", "es", "s" or
-    "d" suffix are taken off (a doubled last consonant and a dropped "e"
-    are put back), so "Unblocked" passes when "block" or "blocked" is in
-    the tree and "Bumping" passes when "bump" is.
+    The lower-case form is in vocab, or it is a vocab word of at least four
+    letters with an "ing", "ed", "es", "s" or "d" suffix (a doubled last
+    consonant or a dropped "e" put back), optionally behind an "un" prefix.
+    The four-letter floor keeps a name-shaped token off a short unrelated
+    root: re + yes, red + ding and red + ing do not count. No other prefix
+    is taken off.
     """
     w = word.casefold()
     if w in vocab:
         return True
-    roots = [w] + [w[len(p):] for p in _PREFIXES if w.startswith(p) and len(w) - len(p) >= 3]
+    roots = [w]
+    for p in _PREFIXES:
+        if w.startswith(p) and len(w) - len(p) >= _MIN_ROOT:
+            roots.append(w[len(p):])
     for root in roots:
-        if root in vocab:
+        if root != w and root in vocab:
             return True
         for suf in _SUFFIXES:
-            if not root.endswith(suf) or len(root) - len(suf) < 3:
+            if not root.endswith(suf):
                 continue
             stem = root[: -len(suf)]
             cands = {stem, stem + "e"}
-            if len(stem) >= 4 and stem[-1] == stem[-2]:
+            if len(stem) >= 2 and stem[-1] == stem[-2]:
                 cands.add(stem[:-1])
-            if cands & vocab:
+            if any(len(c) >= _MIN_ROOT and c in vocab for c in cands):
                 return True
     return False
 
@@ -476,7 +481,11 @@ def ordinary_words(
     return allow, vocab
 
 
-def text_has_personal_name_token(text: str, allow: set[str], vocab: set[str]) -> bool:
+def text_has_personal_name_token(
+    text: str, allow: set[str], vocab: set[str], *, title: bool = False
+) -> bool:
+    """title=True: the first line is a title (a PR title or a commit subject),
+    Title Case by convention, so each of its tokens takes the vocab test."""
     if not text:
         return False
     starts = {
@@ -486,6 +495,9 @@ def text_has_personal_name_token(text: str, allow: set[str], vocab: set[str]) ->
         if is_ordinary_start_word(m.group(1), vocab)
     }
     heading = _heading_token_starts(text)
+    if title:
+        first = text.split("\n", 1)[0]
+        heading |= {m.start() for m in _NAME_TOKEN_RE.finditer(first)}
     for match in _NAME_TOKEN_RE.finditer(text):
         word = match.group(0).casefold()
         if match.start() in starts:
@@ -497,7 +509,9 @@ def text_has_personal_name_token(text: str, allow: set[str], vocab: set[str]) ->
     return False
 
 
-def kinds_in_text(text: str, allow: set[str], vocab: set[str]) -> list[str]:
+def kinds_in_text(
+    text: str, allow: set[str], vocab: set[str], *, title: bool = False
+) -> list[str]:
     out: list[str] = []
     if text_has_forbidden_address(text):
         out.append("non-documentation address")
@@ -507,7 +521,7 @@ def kinds_in_text(text: str, allow: set[str], vocab: set[str]) -> list[str]:
         out.append("email outside placeholder domains")
     for cred in credential_kinds(text):
         out.append(f"credential shape ({cred})")
-    if text_has_personal_name_token(text, allow, vocab):
+    if text_has_personal_name_token(text, allow, vocab, title=title):
         out.append("personal name token")
     mark = text_mark(text)
     if mark is not None:
@@ -660,8 +674,13 @@ def _commit_added(root: Path, rev: str) -> tuple[list[_RawEntry], str]:
     return paths, "\n".join(added_lines)
 
 
-def _scan_text(where: str, text: str, allow: set[str], vocab: set[str]) -> list[Finding]:
-    return [Finding(kind=kind, where=where) for kind in kinds_in_text(text, allow, vocab)]
+def _scan_text(
+    where: str, text: str, allow: set[str], vocab: set[str], *, title: bool = False
+) -> list[Finding]:
+    return [
+        Finding(kind=kind, where=where)
+        for kind in kinds_in_text(text, allow, vocab, title=title)
+    ]
 
 
 def _word_sets(root: Path, cfg: HygieneConfig) -> tuple[set[str], set[str]]:
@@ -677,7 +696,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
     for rev in _rev_list(root, base, head):
         short = rev[:12]
         _name, _email, body = _commit_meta(root, rev)
-        findings.extend(_scan_text(f"git commit {short}", body, allow, vocab))
+        findings.extend(_scan_text(f"git commit {short}", body, allow, vocab, title=True))
         paths, added = _commit_added(root, rev)
         for entry in paths:
             kind = junk_kind(entry.path)
@@ -756,7 +775,7 @@ def scan_event(event_path: Path, allow: set[str], vocab: set[str]) -> list[Findi
     findings: list[Finding] = []
     title = str(pr.get("title") or "")
     body = str(pr.get("body") or "").replace("\r\n", "\n")
-    findings.extend(_scan_text("PR title", title, allow, vocab))
+    findings.extend(_scan_text("PR title", title, allow, vocab, title=True))
     findings.extend(_scan_text("PR body", body, allow, vocab))
     return findings
 

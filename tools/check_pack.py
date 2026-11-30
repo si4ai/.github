@@ -459,34 +459,39 @@ _TABLE_SEP_RE = re.compile(
 _FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
 
 
-_PREFIXES = ("un", "re", "pre", "non")
+_PREFIXES = ("un",)
 _SUFFIXES = ("ing", "ed", "es", "s", "d")
+_MIN_ROOT = 4
 
 
 def is_ordinary_start_word(word: str, vocab: set[str] | frozenset[str]) -> bool:
     """True when word, at a sentence start, is an ordinary word of the tree.
 
-    The lower-case form is in vocab, or an inflected form of a vocab word:
-    an "un", "re", "pre" or "non" prefix and an "ing", "ed", "es", "s" or
-    "d" suffix are taken off (a doubled last consonant and a dropped "e"
-    are put back), so "Unblocked" passes when "block" or "blocked" is in
-    the tree and "Bumping" passes when "bump" is.
+    The lower-case form is in vocab, or it is a vocab word of at least four
+    letters with an "ing", "ed", "es", "s" or "d" suffix (a doubled last
+    consonant or a dropped "e" put back), optionally behind an "un" prefix.
+    The four-letter floor keeps a name-shaped token off a short unrelated
+    root: re + yes, red + ding and red + ing do not count. No other prefix
+    is taken off.
     """
     w = word.casefold()
     if w in vocab:
         return True
-    roots = [w] + [w[len(p):] for p in _PREFIXES if w.startswith(p) and len(w) - len(p) >= 3]
+    roots = [w]
+    for p in _PREFIXES:
+        if w.startswith(p) and len(w) - len(p) >= _MIN_ROOT:
+            roots.append(w[len(p):])
     for root in roots:
-        if root in vocab:
+        if root != w and root in vocab:
             return True
         for suf in _SUFFIXES:
-            if not root.endswith(suf) or len(root) - len(suf) < 3:
+            if not root.endswith(suf):
                 continue
             stem = root[: -len(suf)]
             cands = {stem, stem + "e"}
-            if len(stem) >= 4 and stem[-1] == stem[-2]:
+            if len(stem) >= 2 and stem[-1] == stem[-2]:
                 cands.add(stem[:-1])
-            if cands & vocab:
+            if any(len(c) >= _MIN_ROOT and c in vocab for c in cands):
                 return True
     return False
 
@@ -571,6 +576,7 @@ def text_has_personal_name_token(
     vocab: set[str] | frozenset[str] = frozenset(),
     *,
     heading: bool = False,
+    title: bool = False,
 ) -> bool:
     """True when text holds a Title-cased Latin token off the desk-word allow-list.
 
@@ -582,7 +588,9 @@ def text_has_personal_name_token(
     mid-line token keeps the allow-list rule only, and a token whose
     lower-case form is not an ordinary word fails at any position.
     heading=True says text is one heading or table header line cut from a
-    longer text (the PR text check reads line by line).
+    longer text (the PR text check reads line by line). title=True says the
+    first line is a title (a PR title or a commit subject), Title Case by
+    convention, so each of its tokens takes the vocab test too.
     """
     if not text:
         return False
@@ -593,6 +601,9 @@ def text_has_personal_name_token(
         if is_ordinary_start_word(m.group(1), vocab)
     }
     heading_at = _heading_token_starts(text)
+    if title:
+        first = text.split("\n", 1)[0]
+        heading_at |= {m.start() for m in _NAME_TOKEN_RE.finditer(first)}
     for match in _NAME_TOKEN_RE.finditer(text):
         word = match.group(0).casefold()
         if match.start() in starts:
@@ -1245,7 +1256,7 @@ def _message_fails(
         fails.append(f"email outside placeholder domains in {where}")
     for cred_kind in credential_kinds(body):
         fails.append(f"credential shape ({cred_kind}) in {where}")
-    if not bot and text_has_personal_name_token(name_scan_text(author, body), vocab):
+    if not bot and text_has_personal_name_token(name_scan_text(author, body), vocab, title=True):
         fails.append(f"personal name token in {where}")
     return fails
 
@@ -1464,7 +1475,7 @@ def scan_git_messages(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
             rev in name_revs
             and rev not in NAME_TOKEN_REVIEWED
             and not bot
-            and text_has_personal_name_token(name_scan_text(author, body), vocab)
+            and text_has_personal_name_token(name_scan_text(author, body), vocab, title=True)
         ):
             fails.append(f"personal name token in git commit {rev[:12]}")
     return fails
@@ -1504,7 +1515,7 @@ def scan_head_message(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
         fails.append(f"email outside placeholder domains in {where}")
     for cred_kind in credential_kinds(body):
         fails.append(f"credential shape ({cred_kind}) in {where}")
-    if not bot and text_has_personal_name_token(name_scan_text(author, body), ordinary_words(root)):
+    if not bot and text_has_personal_name_token(name_scan_text(author, body), ordinary_words(root), title=True):
         fails.append(f"personal name token in {where}")
     return fails
 

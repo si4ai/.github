@@ -124,7 +124,7 @@ if __name__ == "__main__":
 # form of an ordinary word ("un"/"re" prefix, "ing"/"ed"/"s" suffix) is
 # ordinary there; a made-up name is not.
 B_VOCAB = {"block", "bump", "job", "case", "prep", "only", "the", "version", "ran"}
-BW = {w: w.capitalize() for w in ("unblocked", "bumping", "case", "job", "reblocks")}
+BW = {w: w.capitalize() for w in ("unblocked", "bumping", "case", "job", "blocks")}
 BW["name"] = W["name"]
 
 BULLET_PASS = {
@@ -133,7 +133,7 @@ BULLET_PASS = {
     "numbered dot case": "1. {case} only\n",
     "numbered paren": "2) {job} ran\n",
     "nested star": "  * {job} ran\n",
-    "nested plus": "    + {reblocks} the job\n",
+    "nested plus": "    + {blocks} the job\n",
     "task box open": "- [ ] {job} ran\n",
     "task box done": "- [x] {bumping} the version\n",
     "paragraph start": "{unblocked} prep only\n",
@@ -168,3 +168,93 @@ class BulletStart(unittest.TestCase):
             for label, text in BULLET_FAIL.items():
                 with self.subTest(tool=tool, case=label):
                     self.assertTrue(check(text))
+
+
+# A name-shaped token must not reach a short unrelated root through the
+# inflection rule (validator letter 7492, D1): "re" + "yes" and "red" +
+# "ding" / "ing" keep flagging wherever a sentence start is read. The
+# tokens are joined at run time so the tree never holds them lower-case.
+N_VOCAB = {"yes", "red", "notes", "from", "owner", "review", "fixed", "it", "to"}
+SURNAMES = ["re" + "yes", "red" + "ding", "red" + "ing"]
+N_PLACES = {
+    "line start": "{n} fixed it\n",
+    "atx heading": "## {notes} {from_} {n}\n",
+    "task box": "- [ ] {n} to review\n",
+    "table header": "| {owner} | {n} |\n| --- | --- |\n",
+    "bullet": "- {n} fixed it\n",
+}
+
+
+class ShortRootNames(unittest.TestCase):
+    def checks(self):
+        yield "hygiene", lambda t: check_hygiene.text_has_personal_name_token(t, ALLOW, N_VOCAB)
+        yield "pack", lambda t: check_pack.text_has_personal_name_token(t, N_VOCAB)
+        yield "pr_text", lambda t: any(
+            k == "personal name token"
+            for _l, k in check_pr_text.kinds(t, name_token=True, vocab=N_VOCAB)
+        )
+
+    def test_surname_shaped_tokens_still_flag(self) -> None:
+        for tool, check in self.checks():
+            for raw in SURNAMES:
+                for place, tmpl in N_PLACES.items():
+                    text = tmpl.format(
+                        n=raw.capitalize(), notes="notes".capitalize(),
+                        from_="from".capitalize(), owner="owner".capitalize(),
+                    )
+                    with self.subTest(tool=tool, name=raw, place=place):
+                        self.assertTrue(check(text))
+
+    def test_long_root_still_inflects(self) -> None:
+        c = {w: w.capitalize() for w in ("bumping", "unblocked", "updated", "reblocked")}
+        self.assertTrue(check_pack.is_ordinary_start_word(c["bumping"], {"bump"}))
+        self.assertTrue(check_pack.is_ordinary_start_word(c["unblocked"], {"block"}))
+        self.assertTrue(check_hygiene.is_ordinary_start_word(c["updated"], {"update"}))
+        self.assertFalse(check_pack.is_ordinary_start_word(c["reblocked"], {"block"}))
+
+
+# Titles are Title Case: every ordinary word in a PR title (or a commit
+# subject, which a squash merge copies from the title) is read like a
+# sentence start. A name in a title still flags. A document title is its
+# first heading, already covered above.
+T_VOCAB = {"weekly", "job", "digest", "owner", "outcome", "from", "the"}
+T = {w: w.capitalize() for w in T_VOCAB}
+T["name"] = W["name"]
+TITLE_OK = "{weekly} {job} {digest} from the {owner} {outcome}".format(**T)
+TITLE_NAME = "{weekly} {job} {digest} from {name}".format(**T)
+
+
+class TitleCase(unittest.TestCase):
+    def pr_text_hits(self, where: str, text: str) -> list[str]:
+        return check_pr_text.scan([(where, text)], vocab=T_VOCAB)
+
+    def test_pr_title_words_pass(self) -> None:
+        self.assertEqual([], self.pr_text_hits("PR title", TITLE_OK))
+
+    def test_same_text_in_body_still_flags(self) -> None:
+        self.assertTrue(self.pr_text_hits("PR body", "x " + TITLE_OK))
+
+    def test_name_in_pr_title_flags(self) -> None:
+        self.assertTrue(self.pr_text_hits("PR title", TITLE_NAME))
+
+    def test_hygiene_title_keyword(self) -> None:
+        h = check_hygiene.text_has_personal_name_token
+        self.assertFalse(h(TITLE_OK, ALLOW, T_VOCAB, title=True))
+        self.assertTrue(h(TITLE_NAME, ALLOW, T_VOCAB, title=True))
+        self.assertTrue(h("x " + TITLE_OK, ALLOW, T_VOCAB))
+
+    def test_pack_commit_subject_is_a_title_body_is_not(self) -> None:
+        c = check_pack.text_has_personal_name_token
+        self.assertFalse(c(TITLE_OK + "\n\nbody line\n", T_VOCAB, title=True))
+        self.assertTrue(c(TITLE_NAME + "\n", T_VOCAB, title=True))
+        self.assertTrue(c("subject\n\nx " + TITLE_OK + "\n", T_VOCAB, title=True))
+
+    def test_hygiene_event_title(self) -> None:
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ev = Path(d) / "event.json"
+            ev.write_text(json.dumps({"pull_request": {"title": TITLE_OK, "body": "ok"}}))
+            self.assertEqual([], check_hygiene.scan_event(ev, ALLOW, T_VOCAB))
+            ev.write_text(json.dumps({"pull_request": {"title": TITLE_NAME, "body": "ok"}}))
+            self.assertTrue(check_hygiene.scan_event(ev, ALLOW, T_VOCAB))
