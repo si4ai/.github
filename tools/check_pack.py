@@ -540,6 +540,7 @@ def text_has_personal_name_token(
     *,
     heading: bool = False,
     title: bool = False,
+    allow: set[str] | frozenset[str] = frozenset(),
 ) -> bool:
     """True when text holds a Title-cased Latin token off the desk-word allow-list.
 
@@ -553,7 +554,8 @@ def text_has_personal_name_token(
     heading=True says text is one heading or table header line cut from a
     longer text (the PR text check reads line by line). title=True says the
     first line is a title (a PR title or a commit subject), Title Case by
-    convention, so each of its tokens takes the vocab test too.
+    convention, so each of its tokens takes the vocab test too. allow adds
+    the calling repo's own word file to the allow-list (the PR text check).
     """
     if not text:
         return False
@@ -573,7 +575,7 @@ def text_has_personal_name_token(
             continue
         if (heading or match.start() in heading_at) and word in vocab:
             continue
-        if word not in DESK_WORD_ALLOWLIST:
+        if word not in DESK_WORD_ALLOWLIST and word not in allow:
             return True
     return False
 
