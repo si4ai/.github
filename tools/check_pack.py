@@ -429,10 +429,13 @@ NAME_TOKEN_REVIEWED = frozenset(
 
 # The first word of a line, after an optional bullet, list number, card
 # number ("- ", "1. ", "2) ", "#338 ", "1273 ", "1273: ") or Markdown heading
-# marks ("# " to "###### "). Sentence case puts a capital there. A bare card
+# marks ("# " to "###### "), and a task-list box ("- [ ] ", "- [x] ") after a
+# bullet. Sentence case puts a capital there. A bare card
 # number is included so a GitHub merge body that copies a "1273 verb ..."
 # title gets the same line-start rule as #338.
-_LINE_START_RE = re.compile(r"^[ \t]*(?:(?:[-*+>]|\d+[.)]|#?\d+:?|#{1,6})[ \t]+)*([A-Z][a-z]{2,20})\b", re.MULTILINE)
+_LINE_START_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+>]|\d+[.)]|#?\d+:?|#{1,6})[ \t]+(?:\[[ xX]\][ \t]+)?)*([A-Z][a-z]{2,20})\b", re.MULTILINE
+)
 # The first word of a sentence inside a line: after ".", "!" or "?" (and an
 # optional closing quote or bracket) and a space. Sentence case puts a capital
 # there too, mid-line (#724: "... under 2 KB. Live 0.7.14, ...").
@@ -454,6 +457,38 @@ _TABLE_SEP_RE = re.compile(
     r"^[ \t]*\+?[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\r?$"
 )
 _FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
+
+
+_PREFIXES = ("un", "re", "pre", "non")
+_SUFFIXES = ("ing", "ed", "es", "s", "d")
+
+
+def is_ordinary_start_word(word: str, vocab: set[str] | frozenset[str]) -> bool:
+    """True when word, at a sentence start, is an ordinary word of the tree.
+
+    The lower-case form is in vocab, or an inflected form of a vocab word:
+    an "un", "re", "pre" or "non" prefix and an "ing", "ed", "es", "s" or
+    "d" suffix are taken off (a doubled last consonant and a dropped "e"
+    are put back), so "Unblocked" passes when "block" or "blocked" is in
+    the tree and "Bumping" passes when "bump" is.
+    """
+    w = word.casefold()
+    if w in vocab:
+        return True
+    roots = [w] + [w[len(p):] for p in _PREFIXES if w.startswith(p) and len(w) - len(p) >= 3]
+    for root in roots:
+        if root in vocab:
+            return True
+        for suf in _SUFFIXES:
+            if not root.endswith(suf) or len(root) - len(suf) < 3:
+                continue
+            stem = root[: -len(suf)]
+            cands = {stem, stem + "e"}
+            if len(stem) >= 4 and stem[-1] == stem[-2]:
+                cands.add(stem[:-1])
+            if cands & vocab:
+                return True
+    return False
 
 
 def heading_line_indexes(lines: list[str]) -> set[int]:
@@ -555,14 +590,14 @@ def text_has_personal_name_token(
         m.start(1)
         for rx in (_LINE_START_RE, _SENTENCE_START_RE)
         for m in rx.finditer(text)
-        if m.group(1).casefold() in vocab
+        if is_ordinary_start_word(m.group(1), vocab)
     }
     heading_at = _heading_token_starts(text)
     for match in _NAME_TOKEN_RE.finditer(text):
         word = match.group(0).casefold()
         if match.start() in starts:
             continue
-        if (heading or match.start() in heading_at) and word in vocab:
+        if (heading or match.start() in heading_at) and is_ordinary_start_word(word, vocab):
             continue
         if word not in DESK_WORD_ALLOWLIST:
             return True

@@ -117,3 +117,54 @@ class PrTextHeadingStart(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The first word of a bullet item is a sentence start too: "-", "*", "+",
+# "1." and "1)" items, nested or indented, and task-list boxes. An inflected
+# form of an ordinary word ("un"/"re" prefix, "ing"/"ed"/"s" suffix) is
+# ordinary there; a made-up name is not.
+B_VOCAB = {"block", "bump", "job", "case", "prep", "only", "the", "version", "ran"}
+BW = {w: w.capitalize() for w in ("unblocked", "bumping", "case", "job", "reblocks")}
+BW["name"] = W["name"]
+
+BULLET_PASS = {
+    "dash unblocked": "- {unblocked} prep only\n",
+    "dash bumping": "- {bumping} the version\n",
+    "numbered dot case": "1. {case} only\n",
+    "numbered paren": "2) {job} ran\n",
+    "nested star": "  * {job} ran\n",
+    "nested plus": "    + {reblocks} the job\n",
+    "task box open": "- [ ] {job} ran\n",
+    "task box done": "- [x] {bumping} the version\n",
+    "paragraph start": "{unblocked} prep only\n",
+}
+BULLET_FAIL = {
+    "name at bullet start": "- {name} ran\n",
+    "name after task box": "- [ ] {name} ran\n",
+    "inflected word mid-line": "the {bumping} ran\n",
+    "name at numbered start": "1. {name} ran\n",
+}
+BULLET_PASS = {k: v.format(**BW) for k, v in BULLET_PASS.items()}
+BULLET_FAIL = {k: v.format(**BW) for k, v in BULLET_FAIL.items()}
+
+
+class BulletStart(unittest.TestCase):
+    def checks(self):
+        yield "hygiene", lambda t: check_hygiene.text_has_personal_name_token(t, ALLOW, B_VOCAB)
+        yield "pack", lambda t: check_pack.text_has_personal_name_token(t, B_VOCAB)
+        yield "pr_text", lambda t: any(
+            k == "personal name token"
+            for _l, k in check_pr_text.kinds(t, name_token=True, vocab=B_VOCAB)
+        )
+
+    def test_bullet_start_words_pass(self) -> None:
+        for tool, check in self.checks():
+            for label, text in BULLET_PASS.items():
+                with self.subTest(tool=tool, case=label):
+                    self.assertFalse(check(text))
+
+    def test_names_and_mid_line_still_flag(self) -> None:
+        for tool, check in self.checks():
+            for label, text in BULLET_FAIL.items():
+                with self.subTest(tool=tool, case=label):
+                    self.assertTrue(check(text))
