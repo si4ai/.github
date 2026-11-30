@@ -126,11 +126,11 @@ _ASSET_TLDS = frozenset(
 )
 _NAME_TOKEN_RE = re.compile(r"\b[A-Z][a-z]{2,20}\b")
 _LINE_START_RE = re.compile(
-    r"^[ \t]*(?:(?:[-*+>]|\d+[.)]|#\d+:?)[ \t]+(?:\[[ xX]\][ \t]+)?)*([A-Z][a-z]{2,20})\b",
+    r"^[ \t]*(?:(?:[-*+>]|\d+[.)]|#\d+:?)[ \t]+(?:\[[ xX]\][ \t]+)?)*\*{0,3}([A-Z][a-z]{2,20})\b",
     re.MULTILINE,
 )
 _SENTENCE_START_RE = re.compile(
-    r"(?<=[.!?])[\"')\]]*[ \t]+([A-Z][a-z]{2,20})\b"
+    r"(?<=[.!?])[\"')\]*]*[ \t]+\*{0,3}([A-Z][a-z]{2,20})\b"
 )
 _LOWER_WORD_RE = re.compile(r"\b[a-z]{3,21}\b")
 
