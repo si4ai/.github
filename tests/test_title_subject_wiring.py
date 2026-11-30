@@ -1,10 +1,13 @@
 """A commit subject is read as a title in the commit-message scans.
 
-Validator letter 7494, W1: nothing pinned the title=True wiring in
-check_hygiene.scan_range (commit messages in a range) or in
-check_pack._message_fails (queued message, commit range and the PR squash
-message). Ordinary words in Title Case on the subject line pass; the same
-words on a body line still flag; a name on the subject still flags.
+Validator letters 7494 and 7497 (W1): each scan sets title=True on its
+own, so each needs its own pin:
+- check_hygiene.scan_range: commit messages in a range.
+- check_pack._message_fails: the --commits range and the PR squash message.
+- check_pack.scan_git_messages: every commit message in the clone.
+- check_pack.scan_head_message: the queued HEAD message.
+Ordinary words in Title Case on the subject line pass; the same words on
+a body line still flag; a name on the subject still flags.
 
 Run: python3 -m unittest discover -s tests -v
 """
@@ -15,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
@@ -71,6 +75,57 @@ class PackMessageFailsSubject(unittest.TestCase):
             "0" * 40, "ci@example.com", message, (), VOCAB, where="the test message"
         )
         return [f for f in out if f.startswith("personal name token")]
+
+    def test_subject_words_pass(self) -> None:
+        self.assertEqual([], self.fails(SUBJECT_OK + "\n\nbody line\n"))
+
+    def test_same_words_on_body_line_flag(self) -> None:
+        self.assertTrue(self.fails("subject\n\n" + BODY_MID + "\n"))
+
+    def test_name_on_subject_flags(self) -> None:
+        self.assertTrue(self.fails(SUBJECT_NAME + "\n"))
+
+
+def _repo(root: Path, message: str) -> None:
+    _git(root, "init", "-q", "-b", "main")
+    (root / "note.txt").write_text("ok\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", message)
+
+
+class _PackRepoScan(unittest.TestCase):
+    """Run a check_pack git scan on a one-commit repo (full clone, no cut)."""
+
+    def run_scan(self, message: str) -> list[str]:
+        raise NotImplementedError
+
+    def fails(self, message: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _repo(root, message)
+            with mock.patch.object(check_pack, "mill_root", lambda: root), \
+                    mock.patch.object(check_pack, "ordinary_words", lambda *a, **k: set(VOCAB)):
+                out = self.run_scan(message)
+        return [f for f in out if f.startswith("personal name token")]
+
+
+class PackGitMessagesSubject(_PackRepoScan):
+    def run_scan(self, message: str) -> list[str]:
+        return check_pack.scan_git_messages()
+
+    def test_subject_words_pass(self) -> None:
+        self.assertEqual([], self.fails(SUBJECT_OK + "\n\nbody line\n"))
+
+    def test_same_words_on_body_line_flag(self) -> None:
+        self.assertTrue(self.fails("subject\n\n" + BODY_MID + "\n"))
+
+    def test_name_on_subject_flags(self) -> None:
+        self.assertTrue(self.fails(SUBJECT_NAME + "\n"))
+
+
+class PackHeadMessageSubject(_PackRepoScan):
+    def run_scan(self, message: str) -> list[str]:
+        return check_pack.scan_head_message()
 
     def test_subject_words_pass(self) -> None:
         self.assertEqual([], self.fails(SUBJECT_OK + "\n\nbody line\n"))
