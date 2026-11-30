@@ -80,7 +80,9 @@ def kinds(
     """(line, kind) for every rule hit in text."""
     out: list[tuple[int, str]] = []
     words = vocab if vocab is not None else frozenset()
-    for i, ln in enumerate((text or "").splitlines(), 1):
+    lines = (text or "").splitlines()
+    heads = cp.heading_line_indexes(lines)
+    for i, ln in enumerate(lines, 1):
         if cp.text_has_forbidden_address(ln):
             out.append((i, "non-documentation address"))
         if cp.text_has_personal_home_path(ln):
@@ -89,7 +91,7 @@ def kinds(
             out.append((i, "email outside placeholder domains"))
         for kind in cp.credential_kinds(ln):
             out.append((i, f"credential shape ({kind})"))
-        if name_token and cp.text_has_personal_name_token(ln, words):
+        if name_token and cp.text_has_personal_name_token(ln, words, heading=i - 1 in heads):
             out.append((i, "personal name token"))
     return out
 

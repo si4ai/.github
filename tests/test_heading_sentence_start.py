@@ -1,0 +1,119 @@
+"""Markdown heading marks and table header rows count as a start of sentence.
+
+An ordinary word (one the tree uses in lower case) in Title Case on an ATX
+heading, a setext heading or a table header row is not a name. The same
+word mid-line, after a colon, in a data row, inside a fenced block, on a
+definition list, a link-reference label or an HTML heading still flags. A
+token that is not an ordinary word flags everywhere.
+
+Run: python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(TOOLS))
+
+import check_hygiene  # noqa: E402
+import check_pack  # noqa: E402
+import check_pr_text  # noqa: E402
+
+VOCAB = {"job", "candidate", "owner", "weekly", "digest", "outcome", "from", "the", "ran"}
+ALLOW: set[str] = set()
+# Title Case is built at run time so this file passes the scan it tests.
+W = {w: w.capitalize() for w in VOCAB}
+W["name"] = "zorvath".capitalize()  # made up; not an ordinary word
+
+PASS_CASES = {
+    "atx heading": "## {weekly} {job} {digest}\n\nbody text\n",
+    "atx heading level one": "# {job} {outcome}\n",
+    "setext equals": "{candidate} {owner}\n===============\n",
+    "setext dashes": "{job} {outcome}\n-----------\n",
+    "table header": "| {job} | {owner} |\n| --- | --- |\n| ok | ok |\n",
+    "table header no outer pipes": "{job} | {owner}\n--- | ---\nok | ok\n",
+}
+
+FAIL_CASES = {
+    "name in atx heading": "## {digest} from {name}\n",
+    "name in table header": "| {job} | {name} |\n| --- | --- |\n",
+    "name in setext heading": "{digest} from {name}\n=====\n",
+    "mid-line prose": "the {job} ran\n",
+    "capital after colon": "note: {job} ran\n",
+    "table data row": "| {job} | {owner} |\n| --- | --- |\n| {job} | ok |\n",
+    "mermaid label": "```mermaid\n# {job}\nA[{job} {owner}]\n```\n",
+    "fenced table": "```\n| {job} | {owner} |\n| --- | --- |\n```\n",
+    "definition list": "term\n: {job} ran\n",
+    "link reference label": "[{job}]: https://example.com/\n",
+    "html heading": "<h2>{job} {owner}</h2>\n",
+}
+PASS_CASES = {k: v.format(**W) for k, v in PASS_CASES.items()}
+FAIL_CASES = {k: v.format(**W) for k, v in FAIL_CASES.items()}
+DATA_ROW = FAIL_CASES["table data row"]
+
+
+class TokensAreNotAllowListed(unittest.TestCase):
+    def test_fixture_words_are_not_desk_words(self) -> None:
+        for word in VOCAB - {"from", "the", "ran"}:
+            self.assertNotIn(word, check_pack.DESK_WORD_ALLOWLIST, word)
+
+
+class HygieneHeadingStart(unittest.TestCase):
+    def check(self, text: str) -> bool:
+        return check_hygiene.text_has_personal_name_token(text, ALLOW, VOCAB)
+
+    def test_heading_and_table_header_words_pass(self) -> None:
+        for label, text in PASS_CASES.items():
+            with self.subTest(label):
+                self.assertFalse(self.check(text))
+
+    def test_other_positions_still_flag(self) -> None:
+        for label, text in FAIL_CASES.items():
+            with self.subTest(label):
+                self.assertTrue(self.check(text))
+
+    def test_diff_plus_prefix_heading(self) -> None:
+        self.assertFalse(self.check("+## {job} {owner}\n".format(**W)))
+
+
+class PackHeadingStart(unittest.TestCase):
+    def check(self, text: str) -> bool:
+        return check_pack.text_has_personal_name_token(text, VOCAB)
+
+    def test_heading_and_table_header_words_pass(self) -> None:
+        for label, text in PASS_CASES.items():
+            with self.subTest(label):
+                self.assertFalse(self.check(text))
+
+    def test_other_positions_still_flag(self) -> None:
+        for label, text in FAIL_CASES.items():
+            with self.subTest(label):
+                self.assertTrue(self.check(text))
+
+
+class PrTextHeadingStart(unittest.TestCase):
+    """The PR text check reads line by line; heading context comes from the whole body."""
+
+    def flagged(self, text: str) -> bool:
+        hits = check_pr_text.kinds(text, name_token=True, vocab=VOCAB)
+        return any(kind == "personal name token" for _line, kind in hits)
+
+    def test_heading_and_table_header_words_pass(self) -> None:
+        for label, text in PASS_CASES.items():
+            with self.subTest(label):
+                self.assertFalse(self.flagged(text))
+
+    def test_other_positions_still_flag(self) -> None:
+        for label, text in FAIL_CASES.items():
+            with self.subTest(label):
+                self.assertTrue(self.flagged(text))
+
+    def test_reports_the_data_row_line_only(self) -> None:
+        hits = check_pr_text.kinds(DATA_ROW, name_token=True, vocab=VOCAB)
+        self.assertEqual([(3, "personal name token")], hits)
+
+
+if __name__ == "__main__":
+    unittest.main()

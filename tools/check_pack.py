@@ -440,6 +440,69 @@ _SENTENCE_START_RE = re.compile(r"(?<=[.!?])[\"')\]]*[ \t]+([A-Z][a-z]{2,20})\b"
 _WORDS_FILE = Path(__file__).resolve().parent / "hygiene_words.txt"
 _LOWER_WORD_RE = re.compile(r"\b[a-z]{3,21}\b")
 
+# Markdown heading and table header lines. Sentence case and Title Case both
+# put capitals there, so each Title Case token on such a line takes the same
+# ordinary-word (vocab) test as a line start: an ATX heading ("# " to
+# "###### "), the text line above a setext underline ("===" or "---"), and a
+# table header row (the line above a "| --- | --- |" separator). Fenced code
+# blocks (mermaid labels too) are skipped. Data rows, a capital after a
+# colon, definition lists, link-reference labels and HTML headings are not
+# start lines and keep the allow-list rule.
+_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}#{1,6}[ \t]+\S")
+_SETEXT_UNDERLINE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(?:=+|-+)[ \t]*\r?$")
+_TABLE_SEP_RE = re.compile(
+    r"^[ \t]*\+?[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\r?$"
+)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def heading_line_indexes(lines: list[str]) -> set[int]:
+    """the indexes of markdown heading and table header lines in lines.
+
+    Read on file text and on a commit's added lines (the "+" prefix is
+    stripped; a merge commit can still leave one, so an optional leading
+    "+" is accepted).
+    """
+    in_fence = ""
+    fenced = [False] * len(lines)
+    for i, line in enumerate(lines):
+        m = _FENCE_RE.match(line)
+        if in_fence:
+            fenced[i] = True
+            if m and m.group(1)[0] == in_fence[0] and len(m.group(1)) >= len(in_fence):
+                in_fence = ""
+            continue
+        if m:
+            fenced[i] = True
+            in_fence = m.group(1)
+    out: set[int] = set()
+    for i, line in enumerate(lines):
+        if fenced[i] or not line.strip():
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) and not fenced[i + 1] else ""
+        if _ATX_HEADING_RE.match(line):
+            out.add(i)
+        elif nxt and _TABLE_SEP_RE.match(nxt) and "|" in line:
+            out.add(i)
+        elif nxt and _SETEXT_UNDERLINE_RE.match(nxt) and not _TABLE_SEP_RE.match(line):
+            out.add(i)
+    return out
+
+
+def _heading_token_starts(text: str) -> set[int]:
+    """Offsets of Title Case tokens on Markdown heading and table header lines."""
+    lines = text.split("\n")
+    heads = heading_line_indexes(lines)
+    starts: set[int] = set()
+    pos = 0
+    for i, line in enumerate(lines):
+        if i in heads:
+            for tok in _NAME_TOKEN_RE.finditer(line):
+                starts.add(pos + tok.start())
+        pos += len(line) + 1
+    return starts
+
+
 
 def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str]:
     """Lower-case words in the HEAD tree (or the index), plus hygiene_words.txt.
@@ -468,15 +531,23 @@ def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str
     return words
 
 
-def text_has_personal_name_token(text: str, vocab: set[str] | frozenset[str] = frozenset()) -> bool:
+def text_has_personal_name_token(
+    text: str,
+    vocab: set[str] | frozenset[str] = frozenset(),
+    *,
+    heading: bool = False,
+) -> bool:
     """True when text holds a Title-cased Latin token off the desk-word allow-list.
 
     The first word of a line (after a bullet, list number, card number or
     Markdown heading marks) also passes when its lower-case form is in vocab,
     the ordinary words of the tree (#338). So does the first word of a
-    sentence inside a line, after ". ", "! " or "? " (#724). Any other
+    sentence inside a line, after ". ", "! " or "? " (#724), and every
+    token on a Markdown heading or table header line. Any other
     mid-line token keeps the allow-list rule only, and a token whose
     lower-case form is not an ordinary word fails at any position.
+    heading=True says text is one heading or table header line cut from a
+    longer text (the PR text check reads line by line).
     """
     if not text:
         return False
@@ -486,10 +557,14 @@ def text_has_personal_name_token(text: str, vocab: set[str] | frozenset[str] = f
         for m in rx.finditer(text)
         if m.group(1).casefold() in vocab
     }
+    heading_at = _heading_token_starts(text)
     for match in _NAME_TOKEN_RE.finditer(text):
+        word = match.group(0).casefold()
         if match.start() in starts:
             continue
-        if match.group(0).casefold() not in DESK_WORD_ALLOWLIST:
+        if (heading or match.start() in heading_at) and word in vocab:
+            continue
+        if word not in DESK_WORD_ALLOWLIST:
             return True
     return False
 

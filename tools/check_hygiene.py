@@ -133,6 +133,69 @@ _SENTENCE_START_RE = re.compile(
     r"(?<=[.!?])[\"')\]]*[ \t]+([A-Z][a-z]{2,20})\b"
 )
 _LOWER_WORD_RE = re.compile(r"\b[a-z]{3,21}\b")
+
+# Markdown heading and table header lines. Sentence case and Title Case both
+# put capitals there, so each Title Case token on such a line takes the same
+# ordinary-word (vocab) test as a line start: an ATX heading ("# " to
+# "###### "), the text line above a setext underline ("===" or "---"), and a
+# table header row (the line above a "| --- | --- |" separator). Fenced code
+# blocks (mermaid labels too) are skipped. Data rows, a capital after a
+# colon, definition lists, link-reference labels and HTML headings are not
+# start lines and keep the allow-list rule.
+_ATX_HEADING_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}#{1,6}[ \t]+\S")
+_SETEXT_UNDERLINE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(?:=+|-+)[ \t]*\r?$")
+_TABLE_SEP_RE = re.compile(
+    r"^[ \t]*\+?[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\r?$"
+)
+_FENCE_RE = re.compile(r"^[ \t]{0,3}\+?[ \t]{0,3}(`{3,}|~{3,})")
+
+
+def heading_line_indexes(lines: list[str]) -> set[int]:
+    """the indexes of markdown heading and table header lines in lines.
+
+    Read on file text and on a commit's added lines (the "+" prefix is
+    stripped; a merge commit can still leave one, so an optional leading
+    "+" is accepted).
+    """
+    in_fence = ""
+    fenced = [False] * len(lines)
+    for i, line in enumerate(lines):
+        m = _FENCE_RE.match(line)
+        if in_fence:
+            fenced[i] = True
+            if m and m.group(1)[0] == in_fence[0] and len(m.group(1)) >= len(in_fence):
+                in_fence = ""
+            continue
+        if m:
+            fenced[i] = True
+            in_fence = m.group(1)
+    out: set[int] = set()
+    for i, line in enumerate(lines):
+        if fenced[i] or not line.strip():
+            continue
+        nxt = lines[i + 1] if i + 1 < len(lines) and not fenced[i + 1] else ""
+        if _ATX_HEADING_RE.match(line):
+            out.add(i)
+        elif nxt and _TABLE_SEP_RE.match(nxt) and "|" in line:
+            out.add(i)
+        elif nxt and _SETEXT_UNDERLINE_RE.match(nxt) and not _TABLE_SEP_RE.match(line):
+            out.add(i)
+    return out
+
+
+def _heading_token_starts(text: str) -> set[int]:
+    """Offsets of Title Case tokens on Markdown heading and table header lines."""
+    lines = text.split("\n")
+    heads = heading_line_indexes(lines)
+    starts: set[int] = set()
+    pos = 0
+    for i, line in enumerate(lines):
+        if i in heads:
+            for tok in _NAME_TOKEN_RE.finditer(line):
+                starts.add(pos + tok.start())
+        pos += len(line) + 1
+    return starts
+
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----")
 _AWS_ID_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_-])"
@@ -390,10 +453,14 @@ def text_has_personal_name_token(text: str, allow: set[str], vocab: set[str]) ->
         for m in rx.finditer(text)
         if m.group(1).casefold() in vocab
     }
+    heading = _heading_token_starts(text)
     for match in _NAME_TOKEN_RE.finditer(text):
+        word = match.group(0).casefold()
         if match.start() in starts:
             continue
-        if match.group(0).casefold() not in allow:
+        if match.start() in heading and word in vocab:
+            continue
+        if word not in allow:
             return True
     return False
 
