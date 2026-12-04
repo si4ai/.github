@@ -38,18 +38,47 @@ end. CI is the gate: CI works better automated.
 When a bug or a miss gets through, fix the CI tests so they catch it next
 time. Do not add a review step back into the merge loop.
 
+## Runners
+
+GitHub-hosted runners are shared org-wide. On the free plan the org can
+run 20 jobs at once across all repos. Keep at most 7 runs per repo in
+flight, except temporarily when the human grants the whole pool.
+
 ## The CI gate must not hold a runner
 
-`ci_gate` must not poll while it holds a runner. A gate that waits in a
-loop takes a runner for the whole wait. On 2026-12-04, 18 polling gates
-filled the org's concurrent-job limit, so the test jobs they were
+Never use a polling gate that holds a runner. On 2026-12-04, 18 polling
+gates filled the org's concurrent-job limit, so the test jobs they were
 waiting on never got runners: a deadlock, with 80 runs queued.
 
-The gate should be a final job in the same workflow, with `needs:` on
-the test jobs and `if: always()`, or a separate workflow that starts on
-`workflow_run` completion. It must not start until the jobs it checks
-have finished. If gates need a rerun, rerun a few at a time, after the
-tests have finished, so the gates do not fill the runner limit again.
+Each workflow ends with a `ci_gate_signal` job (`if: always()`,
+5-minute timeout) that runs `ci/ci_gate.py --once --publish-check`. The
+job starts only after the other jobs in that workflow have finished, and
+it must not wait on other workflows while it holds a runner.
+
+## Merge-queue batching
+
+Every merge-queue ruleset uses `grouping_strategy` ALLGREEN,
+`max_entries_to_merge` 4, `min_entries_to_merge` 1,
+`min_entries_to_merge_wait_minutes` 1, and `max_entries_to_build` 2.
+
+As of 2026-12-04 these values are live on the-mill (`main` and
+`release/0.8.20`) and repo-context-optimizer (`main` and the per-release
+queue rulesets, including `release/0.2.2`). They are planned, not yet
+applied, on si4ai/.github `main`.
+
+## Ordering the queue with rco (being built)
+
+Mill card 1477. Put non-overlapping PRs next to each other in the
+queue, and hold overlapping or dependent ones until the batch ahead
+lands. Each batch then runs the union of its PRs' selected tests. This
+is being built.
+
+## Per-language test selection (being built)
+
+A one-language change runs no other language's tests. Shared engine
+code selects languages by an engine-output fingerprint: only languages
+whose fingerprint changes run their tests. The full suite runs only at
+the Validator Pass on the fold. This is being built.
 
 ## A rate limit fails red
 
