@@ -21,6 +21,14 @@ end. CI is the gate: CI works better automated.
   no tokens.
 - The builder plans the merge order with rco. That is on the builder.
 - CI runs only the tests that rco says are necessary.
+- CI never reruns tests on code that already passed. This is an rco
+  feature (`rco tests --record` and `--passed`, rco 0.1.9 or later),
+  keyed on the git tree, so it holds for squash, rebase and merge
+  commits, the merge queue, and the push after a merge. Same tree as a
+  green run: no tests. Changed since a green tree (the base moved, or
+  other PRs are ahead in the queue): only the tests `rco tests` picks
+  for that diff. No green tree found: the usual selection. A repo
+  adopts it with `rco init --ci-tests`; see rco's adopting guide.
 - If a PR's merge order depends on another PR, keep it a draft.
 - If it has no merge-order dependency, let it auto-merge onto the release
   branch once CI passes.
