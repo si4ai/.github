@@ -26,26 +26,25 @@ Over a few weeks that grew up:
 - Pipelines ran on every branch push, which wasted runs until a rule limited
   them to one per push.
 
-What it cost: of the earliest 55 pipelines the connector still holds, 43
+How it went: of the earliest 55 pipelines the connector still holds, 43
 passed, 10 were cancelled and 2 failed. A passing pipeline took a median of
 about 5 minutes. Older pipelines, and commits from before late September,
 are not in what the connector returns, so the very first weeks are a gap.
 
-## 2. The move to GitHub: the PR-checking CI was too expensive
+## 2. The move to GitHub: better value for the tooling we wanted to pay for
 
-What we call the PR bot is the CI that checks every PR. On GitLab that was
-CI/CD pipelines, billed in compute minutes. We found the checks cost more
-than we expected, and in the human's words the $10 add-on minutes pack was
-not enough. Shared minutes ran out in the same weeks, and a single project
-runner on one machine was left carrying the pipelines, so staying put was not
-free either.
+GitLab cost us nothing; we paid for nothing there. What changed was the
+tooling we were about to start paying for: CI that checks every PR (what we
+call the PR bot) and bots around it. We judged that paying on GitHub bought
+more than paying on GitLab would, so we moved from a personal GitLab account
+to a personal GitHub account.
 
-GitHub offered the same job for free where it counts: Actions checks on
-standard runners cost nothing in public repositories (GitHub's billing docs
-say so), and GitHub also has better bots, Dependabot being the one we
-reached for first. The record bears this out: the very first PR in the first
-GitHub repo was a Dependabot PR. The record has no usage or bill figures
-for the GitLab minutes, so this page gives none.
+Part of that value was better bots, Dependabot being the one we reached for
+first. The record bears this out: the very first PR in the first GitHub repo
+was a Dependabot PR. GitHub Actions checks on standard runners are also free
+in public repositories (GitHub's billing docs say so), which made the paid
+parts of the plan smaller. The record has no usage or price figures for
+either side, so this page gives none.
 
 The port was a clean cutover to a fresh repo, with GitLab kept as an archive.
 Each step found a new home: the pipeline checks (build, pack scan, smoke)
@@ -54,12 +53,12 @@ trusted publishing from a tag, behind an environment approval.
 
 ## 3. The move to the organization: free features, with limits
 
-The repo first lived under a personal account. Moving it into an
-organization got us what free organizations offer for public repos: the
-merge queue (GitHub documents it as available in public repositories owned
-by an organization, not under a personal account), a shared defaults repo for
-every repo in the organization, and a GitHub app per role so each PR shows
-which role did the work.
+The repo first lived under a personal GitHub account. An agent recommended
+moving it into an organization to get more free features. That got us what
+free organizations offer for public repos: the merge queue (GitHub documents
+it as available in public repositories owned by an organization, not under a
+personal account), a shared defaults repo for every repo in the organization,
+and a GitHub app per role so each PR shows which role did the work.
 
 The free features are limited, and we kept finding the edges:
 
@@ -198,8 +197,8 @@ thirty, and that is the point.
 
 - The first weeks on GitLab: commits before late September and pipelines
   older than the earliest 55 are not retained.
-- The GitLab minutes usage and cost figures are not recorded. The human's
-  account is that the $10 add-on minutes pack was not enough.
+- No usage or price figures were kept for the paid tooling we weighed when
+  choosing GitHub over GitLab, so this page gives none.
 - The time lost to rebasing and the cost of SPIN per merge were never
   measured, so this page gives no numbers for them.
 
