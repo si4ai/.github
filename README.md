@@ -20,6 +20,15 @@ copy at the pin (the-mill card 1336, PR #535 onto `release/0.8.19`). The other s
 Fix one of those upstream first, then copy it here.
 
 `tools/docs_only.py` matches the-mill `release/0.8.19` (`5112bf7c`).
+
+`tools/gate_plan.py` is the single-workflow gate (repo-context-optimizer
+card 1485): `plan` in a caller's select job, `judge` in its `ci_gate` job.
+It lives only here. A caller checks this repo out at its pin and keeps
+only its job lists in `ci/gate.toml`; the key list is in the script's
+docstring. `tools/queue_batch.py` (card 1477) chooses which armed pull
+requests enter a merge queue together; run it from a clone of the caller.
+Both are moved from repo-context-optimizer, with the-mill's identical
+`queue_batch.py`; their tests are in `tests/`.
 `tools/check_pack.py` is that copy plus `command`, `json`,
 `newtonsoft`, the rco product, language, and role desk words, and every rco language name (shipped and upcoming)
 (the human's call: product and command names pass mid-line), until the
