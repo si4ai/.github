@@ -149,9 +149,9 @@ What each check reads from the caller:
 - hygiene: the caller's optional `ci/hygiene.toml` (roles, words_file,
   words) and that words file only. The shared `tools/common_allow.txt`
   list is not applied to file scans. Optional keys `exclude`,
-  `marks_allowed`, `deny_list` and `selftest_fixture` support a
+  `marks_allowed`, `deny_list`, `selftest_fixture` and `addresses` support a
   whole-tree scan (`--tree`), typographic marks under a prefix, an
-  optional deny-list file, and `--selftest` against a planted fixture
+  optional deny-list file, exact product-version or test addresses, and `--selftest` against a planted fixture
   that lives in the caller (default `tools/testdata/hygiene_plant.txt`).
   With `--tree --base`, commit messages in the range are scanned too,
   matching md2xarticle's current job. This repo's own hygiene job stays

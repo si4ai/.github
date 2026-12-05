@@ -196,6 +196,22 @@ class Tree(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("deny-list not found", res.stderr)
 
+    def test_addresses_in_config_are_allowed(self) -> None:
+        addr = "0.18." + "0.1"
+        (self.root / "docs" / "note.md").write_text(
+            "pin quickjs-ng==" + addr + " here\n", encoding="utf-8"
+        )
+        res = run_tool(self.root, "--tree", "--json", "--strict")
+        self.assertIn("non-documentation address", res.stdout)
+        write_cfg(
+            self.root,
+            'exclude = ["tools/testdata/hygiene_plant.txt"]\n'
+            'marks_allowed = ["tests/snapshots/"]\n'
+            'addresses = ["' + addr + '"]\n',
+        )
+        res = run_tool(self.root, "--tree", "--json")
+        self.assertNotIn("non-documentation address", res.stdout, res.stdout)
+
     def test_tree_plus_base_also_scans_commit_messages(self) -> None:
         git(self.root, "init", "-q", "-b", "main")
         git(self.root, "add", "-A")

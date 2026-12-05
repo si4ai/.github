@@ -301,10 +301,11 @@ class HygieneConfig:
     marks_allowed: tuple[str, ...] = ()
     deny_list: str | None = None
     selftest_fixture: str = DEFAULT_PLANT_REL
+    addresses: tuple[str, ...] = ()
 
 
-def _ipv4_allowed(text: str) -> bool:
-    if text in common_allow.ADDRESS:
+def _ipv4_allowed(text: str, extra: tuple[str, ...] = ()) -> bool:
+    if text in common_allow.ADDRESS or text in extra:
         return True
     try:
         ip = ipaddress.ip_address(text)
@@ -317,7 +318,9 @@ def _ipv4_allowed(text: str) -> bool:
     return any(ip in net for net in _DOC_V4)
 
 
-def _ipv6_allowed(token: str) -> bool:
+def _ipv6_allowed(token: str, extra: tuple[str, ...] = ()) -> bool:
+    if token in extra:
+        return True
     if "::" not in token and not any(c in "abcdefABCDEF" for c in token):
         return True
     try:
@@ -334,14 +337,14 @@ def _ipv6_allowed(token: str) -> bool:
     return bool(ip in _DOC_V6)
 
 
-def text_has_forbidden_address(text: str) -> bool:
+def text_has_forbidden_address(text: str, extra: tuple[str, ...] = ()) -> bool:
     if not text:
         return False
     for match in _IPV4_RE.finditer(text):
-        if not _ipv4_allowed(match.group(1)):
+        if not _ipv4_allowed(match.group(1), extra):
             return True
     for match in _IPV6_RE.finditer(text):
-        if not _ipv6_allowed(match.group(1)):
+        if not _ipv6_allowed(match.group(1), extra):
             return True
     return False
 
@@ -542,9 +545,10 @@ def kinds_in_text(
     *,
     title: bool = False,
     deny: tuple[str, ...] = (),
+    addresses: tuple[str, ...] = (),
 ) -> list[str]:
     out: list[str] = []
-    if text_has_forbidden_address(text):
+    if text_has_forbidden_address(text, addresses):
         out.append("non-documentation address")
     if text_has_personal_home_path(text):
         out.append("home path with a login name")
@@ -635,6 +639,9 @@ def load_hygiene_config(
         plant = _string_opt(data, "selftest_fixture")
         if plant is not None:
             cfg = replace(cfg, selftest_fixture=plant)
+        addresses = _string_list(data, "addresses")
+        if addresses is not None:
+            cfg = replace(cfg, addresses=addresses)
     if roles:
         cfg = replace(cfg, roles=tuple(item.strip() for item in roles if item.strip()))
     if words_file:
@@ -734,10 +741,13 @@ def _scan_text(
     *,
     title: bool = False,
     deny: tuple[str, ...] = (),
+    addresses: tuple[str, ...] = (),
 ) -> list[Finding]:
     return [
         Finding(kind=kind, where=where)
-        for kind in kinds_in_text(text, allow, vocab, title=title, deny=deny)
+        for kind in kinds_in_text(
+            text, allow, vocab, title=title, deny=deny, addresses=addresses
+        )
     ]
 
 
@@ -756,7 +766,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
         short = rev[:12]
         _name, _email, body = _commit_meta(root, rev)
         findings.extend(
-            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny)
+            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
         )
         paths, added = _commit_added(root, rev)
         for entry in paths:
@@ -771,7 +781,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
                 raise OSError(f"cannot read blob {entry.oid}: {exc}") from exc
             if blob_has_bom(blob):
                 findings.append(Finding(kind="byte-order mark", where=entry.path))
-        findings.extend(_scan_text(f"git commit {short} diff", added, allow, vocab, deny=deny))
+        findings.extend(_scan_text(f"git commit {short} diff", added, allow, vocab, deny=deny, addresses=cfg.addresses))
     return findings
 
 
@@ -826,7 +836,7 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
         if mark is not None:
             findings.append(Finding(kind=f"typographic mark U+{mark:04X}", where=entry.path))
     added = _staged_added_text(root)
-    for kind in kinds_in_text(added, allow, vocab, deny=deny):
+    for kind in kinds_in_text(added, allow, vocab, deny=deny, addresses=cfg.addresses):
         if kind.startswith("typographic mark"):
             continue
         findings.append(Finding(kind=kind, where="staged diff"))
@@ -970,7 +980,7 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for item in kinds_in_text(text, allow, vocab, deny=deny):
+        for item in kinds_in_text(text, allow, vocab, deny=deny, addresses=cfg.addresses):
             if item.startswith("typographic mark") and path_is_under(where, cfg.marks_allowed):
                 continue
             findings.append(Finding(kind=item, where=where))
@@ -988,7 +998,7 @@ def scan_commit_messages(
         short = rev[:12]
         _name, _email, body = _commit_meta(root, rev)
         findings.extend(
-            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny)
+            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
         )
     return findings
 
