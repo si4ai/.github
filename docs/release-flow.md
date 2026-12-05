@@ -88,12 +88,49 @@ job. The fix is fewer API calls: slower polls if any remain, cached
 results for a finished run, and no one `gh run watch` process per open
 PR at the same time.
 
+## Windows tests and the Validator pass on main
+
+Any merge into `main`, whether a release-branch fold or anything else,
+runs the Windows test job and the Validator pass. A Windows failure
+blocks that merge. Card PRs and merge-queue runs into `release/**` skip
+Windows.
+
+Linux tests catch functionality. Windows catches only platform issues:
+paths and drive letters, case-insensitive compares, CRLF line endings,
+file locking on delete or rename, the default cp1252 encoding, and
+differences in processes and shell quoting.
+
+Prefer landing PRs, Dependabot included, through the release-branch
+fold rather than straight into `main`. This is a preference, not a
+`dependabot.yml` rule.
+
+repo-context-optimizer added the Windows job in commit `4a3110d` on
+2026-12-03 (card 1225), as an advisory job. On merges into `main` the
+job is a block, not advisory.
+
+### Adoption
+
+| Repo | Windows job | Notes |
+| :--- | :--- | :--- |
+| si4ai/.github | no | Not configured. |
+| si4ai/the-mill | no | Not configured. |
+| si4ai/repo-context-optimizer | yes (`pytest_windows`) | The CI change that limits the job to `main` and makes it blocking is being built separately. |
+| si4ai/md2xarticle | yes (`pytest` and `package` matrix include `windows-latest`) | Windows runs only when the PR or merge-group base is `main`, and a failure blocks that merge. |
+| si4ai/grokbot-wake-relay | no | Not configured. |
+
+A repo that already requires the Windows check names on `release/**`
+must drop those names from the release ruleset before Windows is
+skipped there. Do not skip the job while the ruleset still requires it.
+
 ## Dependabot PRs
 
 A workflow rerun keeps the original event payload, so `pr_text` and
 `check_pack` re-read the old PR text. Push a fresh commit to retrigger
 those checks on the current text. When a lock file bump lands, check
 that it does not drop setuptools or pip.
+
+Prefer to retarget Dependabot PRs onto the open release branch so they
+land with the fold, rather than opening them straight to `main`.
 
 ## Mill seat invites
 
@@ -102,9 +139,7 @@ the Office roster.
 
 ## One validator Pass, then fold into main
 
-The validator Pass is pinned to a version label. Before the release
-branch folds into `main`, the entire release branch needs that Pass.
-It is done once. Then the release branch folds into `main`.
-
-One Pass per release, not one per PR, is what keeps the flow token
-efficient.
+The validator Pass is pinned to a version label. Any merge into `main`
+needs that Pass, together with the Windows job. Prefer to do this once
+per release, on the release-branch fold. If a PR lands on `main` alone,
+it still needs both.
