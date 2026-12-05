@@ -24,6 +24,30 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
 
+  # Windows runs only on a pull request or merge-group whose base is
+  # main. A failure should block that merge once the main ruleset
+  # requires this check name. Card PRs and queue runs into release/**
+  # skip this job. Linux fixtures catch functionality; Windows catches
+  # platform issues only.
+  fixtures_windows:
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+      (github.event_name == 'merge_group' &&
+      github.event.merge_group.base_ref == 'refs/heads/main')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -v
+
   hygiene:
     permissions:
       contents: read
