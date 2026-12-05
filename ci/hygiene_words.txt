@@ -278,13 +278,10 @@ cli
 fake
 choose
 pairs
-<<<<<<< HEAD
 plain
 shim
 pre
-=======
 stacked
->>>>>>> shared/gate-plan-queue-batch
 offline
 detail
 folding
