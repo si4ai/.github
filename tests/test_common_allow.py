@@ -1,9 +1,10 @@
-"""tools/common_allow.txt is the one shared allow list, read as data.
+"""tools/common_allow.txt is the shared allow list for pack and PR text.
 
-check_pack (and through it check_pr_text) and check_hygiene read the same
-file through common_allow.py: [anywhere] words pass mid-line, [line_start]
-words pass only where sentence case puts a capital, [address] holds exact
-product versions shaped like an IP. A broken file fails loudly.
+check_pack (and through it check_pr_text) reads it through common_allow.py:
+[anywhere] words pass mid-line, [line_start] words pass only where sentence
+case puts a capital, [address] holds exact product versions shaped like an
+IP. check_hygiene file scans do not: they use only the caller's word file.
+A broken file fails loudly.
 """
 from __future__ import annotations
 
@@ -72,15 +73,23 @@ class CheckPackReadsTheData(unittest.TestCase):
 
 
 class CheckHygieneReadsTheData(unittest.TestCase):
-    def test_common_words_are_allowed_on_top_of_the_caller_file(self) -> None:
+    def test_file_scan_uses_only_the_caller_word_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            allow, vocab = check_hygiene.ordinary_words(Path(tmp), Path(tmp) / "none.txt", ("trees",))
-        self.assertLessEqual(common_allow.ANYWHERE, allow)
-        self.assertIn("trees", allow)
-        self.assertNotIn("jira", allow)
-        self.assertIn("jira", vocab)
-        self.assertFalse(check_hygiene.text_has_personal_name_token("a fix in Cursor today", allow, vocab))
-        self.assertTrue(check_hygiene.text_has_personal_name_token("filed in Jira today", allow, vocab))
+            words = Path(tmp) / "words.txt"
+            words.write_text("trees\n", encoding="utf-8")
+            allow, vocab = check_hygiene.ordinary_words(Path(tmp), words, ("extra",))
+        self.assertEqual(allow, {"trees", "extra"})
+        sample = next(iter(common_allow.ANYWHERE))
+        self.assertNotIn(sample, allow)
+        self.assertTrue(
+            check_hygiene.text_has_personal_name_token(
+                f"a fix in {sample.capitalize()} today", allow, vocab
+            )
+        )
+        self.assertFalse(
+            check_hygiene.text_has_personal_name_token("a row of trees here", allow, vocab)
+        )
+        self.assertNotIn("jira", vocab)
 
     def test_the_product_version_address_passes(self) -> None:
         self.assertFalse(check_hygiene.text_has_forbidden_address("mysql 8.4.13.1 zip"))
