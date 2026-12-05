@@ -1,9 +1,8 @@
 # This repo's own hygiene settings, read by tools/check_hygiene.py when
-# ci.yml calls hygiene.yml here, as any caller's are. The shared list every
-# caller gets is tools/common_allow.txt; words_file and words add only what
-# this repo's own prose needs on top of it.
+# ci.yml calls hygiene.yml here. File-scan allow lists stay per repo:
+# check_hygiene reads only words_file and words below. The shared
+# tools/common_allow.txt list is for check_pack and pr_text only.
 roles = ["auditor", "builder", "validator", "desk", "gardener"]
 words_file = "ci/hygiene_words.txt"
-# Ordinary words this repo's prose uses title-cased, on top of words_file
-# and the common list.
-words = ["block", "copied", "fails", "heading", "link", "org", "planned", "releases", "reusable", "risks", "turn"]
+# Ordinary words this repo's prose uses title-cased, on top of words_file.
+words = ["across", "alamofire", "auditor", "base", "block", "changed", "children", "cobol", "concurrency", "constants", "cop", "copied", "cplusplus", "cpp", "csharp", "css", "depth", "dynamic", "edges", "fails", "forest", "gemfile", "golang", "heading", "java", "javascript", "kotlin", "languages", "layout", "link", "newtonsoft", "org", "package", "php", "planned", "podfile", "powershell", "rakefile", "releases", "render", "resolver", "response", "reusable", "risks", "ruby", "rust", "scanner", "shell", "sources", "style", "swift", "target", "turn", "typescript", "unreleased", "xcode"]
