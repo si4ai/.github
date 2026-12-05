@@ -278,3 +278,6 @@ cli
 fake
 choose
 pairs
+plain
+shim
+pre
