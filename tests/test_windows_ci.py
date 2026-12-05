@@ -33,7 +33,7 @@ class WindowsOnMain(unittest.TestCase):
         self.assertIn("python -m unittest discover -s tests -v", job)
         self.assertNotIn("continue-on-error", job)
 
-    def test_linux_fixtures_still_run_on_every_event(self):
+    def test_linux_fixtures_are_not_limited_to_main(self):
         job = _jobs()["fixtures"]
         self.assertIn("ubuntu-24.04", job)
         self.assertNotIn("windows-latest", job)

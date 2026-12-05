@@ -1,0 +1,23 @@
+# Path map for ci.yml. A file that matches no rule runs no path-selected
+# job, and does not fail for being unlisted (docs, README, LICENSE).
+# The hygiene call and the pull-request text, validator and CodeQL
+# workflows are not here: they stay always-on. fixtures_windows is not
+# path-selected: it runs the full suite on every merge into main.
+#
+# Schema:
+#   [[rule]]
+#   paths = ["repo-relative glob", ...]
+#   jobs  = ["job", ...]
+#
+# A file a test reads by path must be in a rule; tests/test_test_select.py
+# fails if one is not.
+
+[[rule]]
+paths = [
+  "tests/**",
+  "tools/**",
+  "ci/**",
+  ".github/**",
+  "templates/**",
+]
+jobs = ["fixtures"]

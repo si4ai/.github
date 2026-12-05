@@ -12,12 +12,49 @@ permissions:
   contents: read
 
 jobs:
+  # Picks the path-selected jobs from ci/test-select.toml: the changed
+  # files of the pull request, queue entry or push against its base.
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      fixtures: ${{ steps.select.outputs.fixtures }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: python3 ci/test_select.py --from-env
+
+  # Skipped at the job level when no changed file selects it (docs only),
+  # so the required check reports SKIPPED. If select fails the job still
+  # starts and fails: a broken selector never turns the tests off.
   fixtures:
+    needs: select
+    if: >-
+      always() && !cancelled() &&
+      (needs.select.result != 'success' || needs.select.outputs.fixtures == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
+      - name: Fail when select failed
+        if: needs.select.result != 'success'
+        run: |
+          echo "select did not succeed: ${{ needs.select.result }}"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
