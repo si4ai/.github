@@ -36,6 +36,9 @@ import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common_allow  # noqa: E402
+
 DEFAULT_CONFIG_REL = "ci/hygiene.toml"
 DEFAULT_WORDS_REL = "tools/hygiene_words.txt"
 DEFAULT_ROLES = ("auditor", "builder", "validator", "desk")
@@ -244,6 +247,8 @@ class HygieneConfig:
 
 
 def _ipv4_allowed(text: str) -> bool:
+    if text in common_allow.ADDRESS:
+        return True
     try:
         ip = ipaddress.ip_address(text)
     except ValueError:
@@ -425,9 +430,10 @@ def ordinary_words(
 ) -> tuple[set[str], set[str]]:
     """Return (allow, vocab).
 
-    allow is the words file plus config extras, used for mid-line tokens.
-    vocab is allow plus lower-case words in the tree, used at line and
-    sentence starts.
+    allow is this repo's words file plus config extras, used for mid-line
+    tokens. vocab is allow plus lower-case words in the tree, used at
+    line and sentence starts. The shared tools/common_allow.txt list is
+    for check_pack and pr_text only; a file scan uses only this list.
     """
     allow = load_word_file(words_file)
     allow.update(w.casefold() for w in extra if w)
