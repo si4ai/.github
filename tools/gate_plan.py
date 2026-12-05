@@ -24,6 +24,8 @@ ci/gate.toml keys (all optional):
     event_jobs.pull_request = [...]  # planned when EVENT_NAME is that event
     flag_events.<job>.only = [...]   # flag true and EVENT_NAME in the list
     flag_events.<job>.not = [...]    # flag true and EVENT_NAME not in the list
+    into_main = [...]                # planned on a pull request or merge group whose base is main
+                                     # (PR_BASE_REF, MQ_BASE_REF)
     [fold]                           # one job planned on a fold, or on its flag
     job = "validator_checks"
     flag = "config_tamper"
@@ -68,6 +70,9 @@ def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
         if (only is None or event in only) and (never is None or event not in never):
             jobs.add(job)
     jobs |= set((cfg.get("event_jobs") or {}).get(event, ()))
+    base = env.get("PR_BASE_REF", "") if event == "pull_request" else env.get("MQ_BASE_REF", "") if event == "merge_group" else ""
+    if _ref(base) == "main":
+        jobs |= set(cfg.get("into_main", ()))
     fold = cfg.get("fold")
     if fold:
         on_fold = (

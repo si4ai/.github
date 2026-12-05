@@ -1,9 +1,16 @@
 # CI for this repo: the fixture tests for the shared scripts, and this
-# repo calling its own hygiene workflow the way a caller repo does.
+# repo calling its own shared workflows the way a caller repo does.
+# One workflow, one gate (card 1485): select plans the jobs for this commit
+# (tools/gate_plan.py plan, jobs in ci/gate.toml), each planned job runs,
+# and ci_gate (needs: every job, if: always()) is red unless select
+# succeeded, every planned job is success and every other job is skipped.
 name: ci
 
 on:
   pull_request:
+    # edited: pr_text checks the PR body, so a body edit re-runs the whole
+    # plan for the same commit.
+    types: [opened, edited, synchronize, reopened]
   push:
     branches: [main]
   merge_group:
@@ -12,9 +19,77 @@ permissions:
   contents: read
 
 jobs:
+  # Picks the path-selected jobs from ci/test-select.toml: the changed
+  # files of the pull request, queue entry or push against its base.
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      fixtures: ${{ steps.select.outputs.fixtures }}
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: python3 ci/test_select.py --from-env
+      - name: Plan the gate
+        id: plan
+        env:
+          SELECTED: ${{ toJSON(steps.select.outputs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        run: python3 tools/gate_plan.py plan
+
+  # Skipped at the job level when no changed file selects it (docs only),
+  # so the required check reports SKIPPED. If select fails the job still
+  # starts and fails: a broken selector never turns the tests off.
   fixtures:
+    needs: select
+    if: >-
+      always() && !cancelled() &&
+      (needs.select.result != 'success' || needs.select.outputs.fixtures == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail when select failed
+        if: needs.select.result != 'success'
+        run: |
+          echo "select did not succeed: ${{ needs.select.result }}"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+
+  # Windows runs only on a pull request or merge-group whose base is
+  # main. A failure should block that merge once the main ruleset
+  # requires this check name. Card PRs and queue runs into release/**
+  # skip this job. Linux fixtures catch functionality; Windows catches
+  # platform issues only.
+  fixtures_windows:
+    if: >-
+      (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+      (github.event_name == 'merge_group' &&
+      github.event.merge_group.base_ref == 'refs/heads/main')
+    runs-on: windows-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -22,7 +97,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 -m unittest discover -s tests -v
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -v
 
   hygiene:
     permissions:
@@ -44,3 +122,71 @@ jobs:
       - uses: ./actions/range-scan
         with:
           script: check_role_trailer.py
+
+  hidden_code:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'hidden_code')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/hidden_code.yml
+
+  # PR title and body text on pull requests (opened, edited, synchronize,
+  # reopened). The issue, comment and daily sweeps stay in pr_text_self.yml.
+  pr_text:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ./.github/workflows/pr_text.yml
+
+  # The weekly and manual run stays in codeql_self.yml.
+  codeql:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql')
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
+
+  # The Validator pass is measured on merges into main only. A card pull
+  # request into release/** skips this job, so no check reports a wait or
+  # a miss there.
+  validator:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/validator.yml
+
+  # Red unless select succeeded, every planned job is success and every
+  # other job is skipped (tools/gate_plan.py judge). Runs on cancel too, so
+  # a cancelled run never leaves a stale green.
+  ci_gate:
+    needs:
+      - select
+      - fixtures
+      - fixtures_windows
+      - hygiene
+      - role_trailer
+      - hidden_code
+      - pr_text
+      - codeql
+      - validator
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Judge the plan
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.select.outputs.plan }}
+        run: python3 tools/gate_plan.py judge
