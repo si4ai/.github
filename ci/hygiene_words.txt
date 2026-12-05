@@ -637,6 +637,8 @@ checked
 event
 uncovered
 aider
+append
+behavior
 claude
 cloud
 codex
@@ -645,7 +647,11 @@ devin
 freshness
 gemini
 grok
+match
 measured
 nothing
+picks
+schema
 setup
 size
+union
