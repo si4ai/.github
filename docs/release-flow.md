@@ -108,19 +108,22 @@ repo-context-optimizer added the Windows job in commit `4a3110d` on
 2026-12-03 (card 1225), as an advisory job. On merges into `main` the
 job is a block, not advisory.
 
+On md2xarticle, the Validator pass is done by the `grok-bot` desk.
+
 ### Adoption
 
 | Repo | Windows job | Notes |
 | :--- | :--- | :--- |
-| si4ai/.github | no | Not configured. |
-| si4ai/the-mill | no | Not configured. |
+| si4ai/.github | being added | A Windows job that runs only on merges into `main`, and blocks them. |
+| si4ai/the-mill | being added | A Windows job that runs only on merges into `main`, and blocks them. |
 | si4ai/repo-context-optimizer | yes (`pytest_windows`) | The CI change that limits the job to `main` and makes it blocking is being built separately. |
-| si4ai/md2xarticle | yes (`pytest` and `package` matrix include `windows-latest`) | Windows runs only when the PR or merge-group base is `main`, and a failure blocks that merge. |
-| si4ai/grokbot-wake-relay | no | Not configured. |
+| si4ai/md2xarticle | yes (`pytest_windows` and `package_windows`) | Windows runs only when the PR or merge-group base is `main`, and a failure blocks that merge. The required check names stay `pytest (windows-latest, ...)` and `package (windows-latest, 3.11)`. The release ruleset no longer requires the Windows checks. The Validator pass is done by the `grok-bot` desk. |
+| si4ai/grokbot-wake-relay | being added | A Windows job that runs only on merges into `main`, and blocks them. |
 
 A repo that already requires the Windows check names on `release/**`
 must drop those names from the release ruleset before Windows is
 skipped there. Do not skip the job while the ruleset still requires it.
+si4ai/md2xarticle's release ruleset has already dropped those names.
 
 ## Dependabot PRs
 
