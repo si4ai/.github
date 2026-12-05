@@ -56,15 +56,16 @@ manifest name is not an email. It also has the-mill `release/0.8.20`
 drift: the `8.4.13.1` product-version address and the `dependabot`,
 `america` and `angeles` desk words.
 
-The allow lists are data, not code: `tools/common_allow.txt` is the one
-common list, read through `tools/common_allow.py` by check_pack (and so
-pr_text) and check_hygiene. Its `[anywhere]` section (the old
-`DESK_WORD_ALLOWLIST`) passes mid-line; `[line_start]` (the old
-`tools/hygiene_words.txt`) passes only at a line or sentence start, a
-heading or a title; `[address]` holds exact product versions shaped like
-an IP. A repo's own `tools/hygiene_words.txt` (or the `words_file` in its
-`ci/hygiene.toml`) adds words on top; add a word to the common list only
-when more than one repo needs it.
+The allow lists are data, not code: `tools/common_allow.txt` is the
+shared list for check_pack (and so pr_text), read through
+`tools/common_allow.py`. Its `[anywhere]` section (the old
+`DESK_WORD_ALLOWLIST`) passes mid-line in pack and PR text;
+`[line_start]` (the old `tools/hygiene_words.txt`) passes only at a line
+or sentence start, a heading or a title; `[address]` holds exact product
+versions shaped like an IP. File scans (`check_hygiene`) do not read this
+list: each repo keeps its own word file (`words_file` in
+`ci/hygiene.toml`, plus `words`). Add a word to the common list only
+when more than one repo needs it in pack or PR text.
 
 | File | Copied from | sha256 |
 | --- | --- | --- |
@@ -127,8 +128,8 @@ What each check reads from the caller:
 - pr_text: the shared `tools/common_allow.txt`, the caller's word file,
   plus every lower-case word in the caller's tree, as in the-mill.
 - hygiene: the caller's optional `ci/hygiene.toml` (roles, words_file,
-  words) and its `tools/hygiene_words.txt`, on top of the shared
-  `tools/common_allow.txt`.
+  words) and that words file only. The shared `tools/common_allow.txt`
+  list is not applied to file scans.
 
 A Title-case word that the caller never uses in lower case reads as a
 name. Keep a `tools/hygiene_words.txt` in the repo (start from
