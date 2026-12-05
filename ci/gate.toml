@@ -1,0 +1,7 @@
+# The jobs ci.yml plans for each event; tools/gate_plan.py reads this.
+# fixtures is path-selected (the select flag); fixtures_windows and
+# validator run on every merge into main. See tools/gate_plan.py.
+always = ["hygiene", "role_trailer", "hidden_code", "codeql"]
+flagged = ["fixtures"]
+into_main = ["fixtures_windows", "validator"]
+event_jobs.pull_request = ["pr_text"]

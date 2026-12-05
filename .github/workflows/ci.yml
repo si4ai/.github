@@ -1,9 +1,16 @@
 # CI for this repo: the fixture tests for the shared scripts, and this
-# repo calling its own hygiene workflow the way a caller repo does.
+# repo calling its own shared workflows the way a caller repo does.
+# One workflow, one gate (card 1485): select plans the jobs for this commit
+# (tools/gate_plan.py plan, jobs in ci/gate.toml), each planned job runs,
+# and ci_gate (needs: every job, if: always()) is red unless select
+# succeeded, every planned job is success and every other job is skipped.
 name: ci
 
 on:
   pull_request:
+    # edited: pr_text checks the PR body, so a body edit re-runs the whole
+    # plan for the same commit.
+    types: [opened, edited, synchronize, reopened]
   push:
     branches: [main]
   merge_group:
@@ -21,6 +28,7 @@ jobs:
       contents: read
     outputs:
       fixtures: ${{ steps.select.outputs.fixtures }}
+      plan: ${{ steps.plan.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +44,15 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
         run: python3 ci/test_select.py --from-env
+      - name: Plan the gate
+        id: plan
+        env:
+          SELECTED: ${{ toJSON(steps.select.outputs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        run: python3 tools/gate_plan.py plan
 
   # Skipped at the job level when no changed file selects it (docs only),
   # so the required check reports SKIPPED. If select fails the job still
@@ -105,3 +122,71 @@ jobs:
       - uses: ./actions/range-scan
         with:
           script: check_role_trailer.py
+
+  hidden_code:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'hidden_code')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/hidden_code.yml
+
+  # PR title and body text on pull requests (opened, edited, synchronize,
+  # reopened). The issue, comment and daily sweeps stay in pr_text_self.yml.
+  pr_text:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ./.github/workflows/pr_text.yml
+
+  # The weekly and manual run stays in codeql_self.yml.
+  codeql:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql')
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/codeql.yml
+
+  # The Validator pass is measured on merges into main only. A card pull
+  # request into release/** skips this job, so no check reports a wait or
+  # a miss there.
+  validator:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/validator.yml
+
+  # Red unless select succeeded, every planned job is success and every
+  # other job is skipped (tools/gate_plan.py judge). Runs on cancel too, so
+  # a cancelled run never leaves a stale green.
+  ci_gate:
+    needs:
+      - select
+      - fixtures
+      - fixtures_windows
+      - hygiene
+      - role_trailer
+      - hidden_code
+      - pr_text
+      - codeql
+      - validator
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Judge the plan
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.select.outputs.plan }}
+        run: python3 tools/gate_plan.py judge
