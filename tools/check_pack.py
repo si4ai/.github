@@ -715,8 +715,17 @@ def _has_local_home_user(text: str, pats: tuple[re.Pattern[str], ...]) -> bool:
     return False
 
 
+ROOT_ENV = "SI4AI_CHECK_ROOT"
+
+
 def mill_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    """The repo being checked: SI4AI_CHECK_ROOT, else the folder above tools/.
+
+    A hook runs this file from a cache outside the repo, so it names the repo
+    through the variable; a workflow that moves tools/ into the repo needs none.
+    """
+    given = os.environ.get(ROOT_ENV, "").strip()
+    return Path(given).resolve() if given else Path(__file__).resolve().parents[1]
 
 
 
