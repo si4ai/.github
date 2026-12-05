@@ -21,3 +21,8 @@ The github-actions entry also bumps the `si4ai/.github` pins in caller
 workflows, since a reusable workflow ref is updated like an action.
 The template does not change when a repo adds entries; compare by hand
 when the template changes.
+
+A workflow rerun keeps the original event payload, so `pr_text` and
+`check_pack` re-read the old PR text. Push a fresh commit to retrigger
+those checks on the current text. When a lock file bump lands, check
+that it does not drop setuptools or pip.
