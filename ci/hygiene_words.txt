@@ -27,6 +27,7 @@ apply
 approach
 april
 archive
+arm
 assert
 assign
 async
@@ -77,6 +78,7 @@ changed
 changelog
 changes
 check
+checkouts
 cherry
 claim
 claims
@@ -382,6 +384,7 @@ poll
 popen
 port
 power
+prefer
 print
 println
 private
@@ -429,6 +432,7 @@ reset
 result
 results
 retag
+retry
 return
 returns
 review
