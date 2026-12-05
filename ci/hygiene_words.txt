@@ -82,12 +82,14 @@ changes
 check
 checked
 cherry
+choose
 claim
 claims
 clamp
 class
 claude
 clean
+cli
 client
 clip
 clone
@@ -190,6 +192,7 @@ expect
 expensive
 export
 fail
+fake
 false
 february
 feedback
@@ -273,6 +276,7 @@ jira
 job
 join
 json
+judge
 july
 june
 just
@@ -387,6 +391,7 @@ pack
 package
 page
 pair
+pairs
 pane
 panel
 paragraph
@@ -532,6 +537,7 @@ something
 speech
 spell
 sql
+stacked
 staleness
 start
 state
