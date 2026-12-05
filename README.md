@@ -29,6 +29,25 @@ docstring. `tools/queue_batch.py` (card 1477) chooses which armed pull
 requests enter a merge queue together; run it from a clone of the caller.
 Both are moved from repo-context-optimizer, with the-mill's identical
 `queue_batch.py`; their tests are in `tests/`.
+
+## Git hooks from one copy
+
+`templates/githooks/hook` is the one pre-commit and commit-msg shim. A
+repo copies it unchanged to `.githooks/pre-commit` and
+`.githooks/commit-msg` and sets `git config core.hooksPath .githooks` once.
+It reads the sha from the repo's own `uses: si4ai/.github/...@<sha>` lines
+(they must agree), fetches this repo at that sha into
+`.git/si4ai-shared/<sha>` the first time, and runs `tools/hook.py`. The
+cache is inside `.git`, so nothing is tracked or ignored. Offline with no
+cache it fails closed; `git commit --no-verify` is the bypass and CI still
+runs every rule. A pin bump needs no hook change.
+
+Which scanner a repo's hook runs is one line in its `ci/hygiene.toml`:
+`hook_scanner = "hygiene"` (default; `check_hygiene.py --staged --strict`)
+or `"pack"` (`precommit_hygiene.py`, the check_pack rules, with a
+commit-msg scan). `SI4AI_CHECK_ROOT` names the repo for check_pack and
+precommit_hygiene when they run from a cache and not from a `tools/`
+folder inside the repo; the hook sets it.
 `tools/check_pack.py` is that copy plus `command`, `json`,
 `newtonsoft`, the rco product, language, and role desk words, and every rco language name (shipped and upcoming)
 (the human's call: product and command names pass mid-line), until the

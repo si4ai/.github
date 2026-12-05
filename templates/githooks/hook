@@ -1,0 +1,44 @@
+#!/bin/sh
+# Shared hygiene hook. Copy this file, unchanged, to .githooks/pre-commit and
+# to .githooks/commit-msg, then once per checkout:
+#   git config core.hooksPath .githooks
+# It runs si4ai/.github tools/hook.py at the same sha this repo's workflows
+# pin (the uses: si4ai/.github/...@<sha> lines), fetched once into
+# .git/si4ai-shared/<sha>. Nothing is tracked or ignored in the repo. Offline
+# with no cache it fails closed; bypass with git commit --no-verify (CI still
+# runs every rule).
+name=$(basename "$0")
+root=$(cd "$(dirname "$0")/.." && pwd) || { echo "$name: cannot find the repo; failing closed" >&2; exit 1; }
+pin=$(grep -rhoE 'uses:[[:space:]]*si4ai/\.github/[^@[:space:]]+@[0-9a-f]{40}' "$root/.github/workflows" 2>/dev/null | sed 's/.*@//' | sort -u)
+case "$pin" in
+  [0-9a-f]*) ;;
+  *) echo "$name: no si4ai/.github pin in .github/workflows; failing closed" >&2; exit 1 ;;
+esac
+if [ "$(printf '%s\n' "$pin" | wc -l)" -ne 1 ]; then
+  echo "$name: workflows pin more than one si4ai/.github sha; failing closed" >&2
+  exit 1
+fi
+py=""
+for c in python3 python py; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c "import sys; sys.exit(sys.version_info < (3, 11))" >/dev/null 2>&1; then py="$c"; break; fi
+done
+[ -n "$py" ] || { echo "$name: python 3.11 or newer not found; failing closed" >&2; exit 1; }
+gitdir=$(git -C "$root" rev-parse --absolute-git-dir) || { echo "$name: not a git checkout; failing closed" >&2; exit 1; }
+cache="$gitdir/si4ai-shared/$pin"
+if [ ! -f "$cache/tools/hook.py" ]; then
+  src="${SI4AI_SHARED_SOURCE:-https://github.com/si4ai/.github}"
+  tmp="$gitdir/si4ai-shared/.fetch.$$"
+  rm -rf "$tmp"
+  mkdir -p "$tmp/tree" || exit 1
+  if ! { git init -q --bare "$tmp/repo.git" \
+      && git --git-dir="$tmp/repo.git" fetch -q --depth 1 "$src" "$pin" \
+      && git --git-dir="$tmp/repo.git" --work-tree="$tmp/tree" checkout -q FETCH_HEAD -- tools; } >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    echo "$name: cannot fetch si4ai/.github $pin (offline?); failing closed. Bypass with --no-verify; CI still runs every rule." >&2
+    exit 1
+  fi
+  mkdir -p "$gitdir/si4ai-shared"
+  rm -rf "$cache"
+  mv "$tmp/tree" "$cache" && rm -rf "$tmp"
+fi
+exec "$py" "$cache/tools/hook.py" "$name" "$@" --root "$root"
