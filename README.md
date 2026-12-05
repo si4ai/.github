@@ -132,9 +132,10 @@ What each check reads from the caller:
   list is not applied to file scans.
 
 A Title-case word that the caller never uses in lower case reads as a
-name. Keep a `tools/hygiene_words.txt` in the repo (start from
-repo-context-optimizer's) and make sure it lists the template headings:
-brief, claims, evidence, done, check, risks, changelog.
+name. Keep a words file in the repo (the path is `words_file` in
+`ci/hygiene.toml`, often `ci/hygiene_words.txt`; start from
+repo-context-optimizer's list) and make sure it lists the template
+headings: brief, claims, evidence, done, check, risks, changelog.
 
 ## Required checks and the merge queue
 
