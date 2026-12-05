@@ -285,3 +285,4 @@ stacked
 offline
 detail
 folding
+extra
