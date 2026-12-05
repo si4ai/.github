@@ -430,15 +430,14 @@ def ordinary_words(
 ) -> tuple[set[str], set[str]]:
     """Return (allow, vocab).
 
-    allow is the shared [anywhere] list (tools/common_allow.txt) plus the
-    caller's words file and config extras, used for mid-line tokens.
-    vocab is allow plus the shared [line_start] list and lower-case words
-    in the tree, used at line and sentence starts.
+    allow is this repo's words file plus config extras, used for mid-line
+    tokens. vocab is allow plus lower-case words in the tree, used at
+    line and sentence starts. The shared tools/common_allow.txt list is
+    for check_pack and pr_text only; a file scan uses only this list.
     """
-    allow = set(common_allow.ANYWHERE)
-    allow.update(load_word_file(words_file))
+    allow = load_word_file(words_file)
     allow.update(w.casefold() for w in extra if w)
-    vocab = set(allow) | common_allow.LINE_START
+    vocab = set(allow)
     try:
         raw = subprocess.check_output(
             ["git", "grep", "-h", "-o", "-w", "-I", "-E", "[a-z]{3,21}", "HEAD", "--", "."],
