@@ -19,6 +19,7 @@ all
 also
 alternative
 amendments
+america
 and
 another
 any
