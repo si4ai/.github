@@ -19,22 +19,32 @@ here: the-mill calls these workflows and runs its tests against this
 copy at the pin (the-mill card 1336, PR #535 onto `release/0.8.19`). The other scripts are still copies.
 Fix one of those upstream first, then copy it here.
 
-`tools/docs_only.py` and `tools/hygiene_words.txt` match the-mill
-`release/0.8.19` (`5112bf7c`), which has `cursor` on the desk-word
-allowlist. The-mill main gets that when the release lands.
+`tools/docs_only.py` matches the-mill `release/0.8.19` (`5112bf7c`).
 `tools/check_pack.py` is that copy plus `command`, `json`,
 `newtonsoft`, the rco product, language, and role desk words, and every rco language name (shipped and upcoming)
 (the human's call: product and command names pass mid-line), until the
 same words land upstream. `swift` is an asset suffix, so a SwiftPM
-manifest name is not an email.
+manifest name is not an email. It also has the-mill `release/0.8.20`
+drift: the `8.4.13.1` product-version address and the `dependabot`,
+`america` and `angeles` desk words.
+
+The allow lists are data, not code: `tools/common_allow.txt` is the one
+common list, read through `tools/common_allow.py` by check_pack (and so
+pr_text) and check_hygiene. Its `[anywhere]` section (the old
+`DESK_WORD_ALLOWLIST`) passes mid-line; `[line_start]` (the old
+`tools/hygiene_words.txt`) passes only at a line or sentence start, a
+heading or a title; `[address]` holds exact product versions shaped like
+an IP. A repo's own `tools/hygiene_words.txt` (or the `words_file` in its
+`ci/hygiene.toml`) adds words on top; add a word to the common list only
+when more than one repo needs it.
 
 | File | Copied from | sha256 |
 | --- | --- | --- |
 | `tools/check_pr_text.py` | lives here; moved from the-mill (card 1336) | `78105dd3...` |
 | `tools/check_validator_pass.py` | lives here; moved from the-mill (card 1336) | `3e5bb9aa...` |
-| `tools/check_pack.py` | the-mill `5112bf7c`, plus `command`, `json`, `newtonsoft`, rco desk words, and rco language names; `swift` asset suffix | `11c8e600...` |
+| `tools/check_pack.py` | the-mill `5112bf7c`, plus `command`, `json`, `newtonsoft`, rco desk words, and rco language names; `swift` asset suffix; the-mill `release/0.8.20` address allow; word lists moved to `tools/common_allow.txt` | see git |
 | `tools/docs_only.py` | the-mill `5112bf7c` | `e6863fc3...` |
-| `tools/hygiene_words.txt` | the-mill `5112bf7c`, plus rco desk words and rco language names | `70126d82...` |
+| `tools/common_allow.txt` | lives here: the-mill `5112bf7c` desk words and `tools/hygiene_words.txt`, plus rco desk words, rco language names and the-mill `release/0.8.20` words | see git |
 | `tools/check_hygiene.py` | repo-context-optimizer `4570220d`, plus `swift` asset suffix | `546a1468...` |
 
 ## Turn on the shared checks in a new public repo
@@ -86,10 +96,11 @@ and merge_group triggers:
 
 What each check reads from the caller:
 
-- pr_text: the ordinary-word list is the shared `tools/hygiene_words.txt`
+- pr_text: the shared `tools/common_allow.txt`, the caller's word file,
   plus every lower-case word in the caller's tree, as in the-mill.
 - hygiene: the caller's optional `ci/hygiene.toml` (roles, words_file,
-  words) and its `tools/hygiene_words.txt`.
+  words) and its `tools/hygiene_words.txt`, on top of the shared
+  `tools/common_allow.txt`.
 
 A Title-case word that the caller never uses in lower case reads as a
 name. Keep a `tools/hygiene_words.txt` in the repo (start from
