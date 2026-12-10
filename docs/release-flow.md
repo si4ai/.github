@@ -12,6 +12,13 @@ Before any work starts, name the release it will go in. Create that
 release branch (for example `release/X.Y.Z`). Every card merge goes onto
 that branch, not onto `main`.
 
+Push the branch and its merge queue appears on its own: the
+`release_queue` workflow creates the ruleset `merge queue release/X.Y.Z`
+when the branch is created, and removes it after the release folds into
+`main`. Nothing to set by hand. See [release-queue.md](release-queue.md),
+which also has the manual commands if a repo has not adopted the workflow
+yet.
+
 ## The branch-fold loop
 
 The validator does nothing in this loop. They are out until the very

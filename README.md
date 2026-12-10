@@ -9,6 +9,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | --- | --- |
 | `.github/workflows/pr_text.yml` | Reusable PR and issue text scan (title, body, comments on post and edit; daily sweep). Fails on a hit. |
 | `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and the PR title and body. Report only unless `strict: true`. |
+| `.github/workflows/release_queue.yml` | Reusable per-release merge-queue ruleset: creates `merge queue release/X` when a release branch is created, deletes it after the release folds into main. Needs a GitHub App token (see `docs/release-queue.md`). |
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
 | `tools/` | The scripts the workflows run. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
@@ -145,6 +146,7 @@ Each has its own page under `docs/`:
 - `docs/validator-pass.md`: the validator gate for the merge queue.
 - `docs/codeql.md`: CodeQL code scanning.
 - `docs/dependabot.md`: the Dependabot template and how a repo adopts it.
+- `docs/release-queue.md`: the per-release merge queue ruleset, its app token, and how a repo adopts it.
 
 Test suites, readme ledger and claims, RCO pack checks and the-mill SQL
 tests stay in each repo.

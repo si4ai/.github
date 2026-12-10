@@ -1,0 +1,19 @@
+{
+  "enforcement": "active",
+  "target": "branch",
+  "bypass_actors": [],
+  "rules": [
+    {
+      "type": "merge_queue",
+      "parameters": {
+        "merge_method": "MERGE",
+        "grouping_strategy": "ALLGREEN",
+        "max_entries_to_build": 2,
+        "min_entries_to_merge": 1,
+        "max_entries_to_merge": 4,
+        "min_entries_to_merge_wait_minutes": 1,
+        "check_response_timeout_minutes": 60
+      }
+    }
+  ]
+}

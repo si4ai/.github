@@ -1,0 +1,74 @@
+# Shared per-release merge-queue ruleset, called by si4ai public repos.
+#
+# A merge_queue rule must name one exact branch and does not attach to a
+# release/** wildcard, so each release branch needs its own ruleset. This
+# workflow creates "merge queue release/X" when a release/X branch is
+# created, and deletes it after the release folds into main (a merged pull
+# request from release/X into main) or the branch is deleted. The other
+# release rules (required ci_gate, pull request only, no force push, no
+# delete) come from the repo's shared release/** ruleset and are not touched.
+#
+# Editing rulesets needs repository Administration write, which the built-in
+# workflow token cannot have. The job mints a short-lived installation token
+# from a GitHub App, only when the event needs a change. The caller passes
+# two secrets (see docs/release-queue.md):
+#   RELEASE_RULESET_CLIENT_ID    the app's client ID
+#   RELEASE_RULESET_APP_KEY      the app's private key (PEM)
+#
+# The caller sets the triggers (create, delete, pull_request closed into
+# main) and grants contents: read. tools/release_queue.py decides from the
+# event alone whether there is work, and never touches a ruleset that is not
+# named exactly "merge queue release/X".
+name: release_queue
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: "Print the planned ruleset call instead of making it"
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      RELEASE_RULESET_CLIENT_ID:
+        required: true
+      RELEASE_RULESET_APP_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release_queue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # This repo at the exact commit the caller pinned in its uses: line.
+      # The script reads only the event JSON and the API, not the caller's tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - id: plan
+        run: python3 .si4ai-github/tools/release_queue.py plan
+      - id: token
+        if: steps.plan.outputs.action != 'none'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_RULESET_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_RULESET_APP_KEY }}
+          permission-administration: write
+      - if: steps.plan.outputs.action != 'none'
+        env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          ACTION: ${{ steps.plan.outputs.action }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          python3 .si4ai-github/tools/release_queue.py apply \
+            --action "$ACTION" --branch "$BRANCH" $DRY_RUN
