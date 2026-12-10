@@ -94,6 +94,7 @@ clamp
 class
 claude
 clean
+cleanup
 client
 clip
 clone
@@ -170,6 +171,7 @@ due
 each
 edge
 editing
+eleven
 else
 email
 emphasize
@@ -177,6 +179,7 @@ empty
 end
 engine
 english
+ensure
 enterprise
 entity
 entry
@@ -448,6 +451,7 @@ qualified
 query
 queue
 queued
+ran
 random
 read
 readers
