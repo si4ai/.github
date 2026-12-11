@@ -653,3 +653,15 @@ yield
 you
 your
 zendesk
+authorization
+bearer
+collapse
+composite
+decision
+fingerprint
+gates
+glob
+newest
+resource
+reused
+space
