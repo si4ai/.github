@@ -263,6 +263,32 @@ class PolicyNeverSkips(unittest.TestCase):
         self.assertEqual(rp.refusal(ENV), "")
 
 
+class KeysOutput(unittest.TestCase):
+    """The lookup also writes keys=, so the shared gate can prove a skip again."""
+
+    def out_lines(self, env, fetch):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = rp.main(["--jobs", JOB, "--lock-glob", "tools/common_allow.txt"],
+                               env=dict(env, GITHUB_OUTPUT=str(out)), fetch=fetch, root=ROOT)
+            return code, out.read_text().splitlines()
+
+    def test_lookup_writes_keys_before_passed(self):
+        env = dict(ENV, RUNNER_OS="Linux", RUNNER_ARCH="X64", ImageOS="ubuntu24", ImageVersion="1", PR_BASE_SHA="c" * 40)
+        code, lines = self.out_lines(env, Api([]))
+        self.assertEqual(code, 0)
+        self.assertEqual([line.split("=", 1)[0] for line in lines], ["keys", "passed"])
+        keys = json.loads(lines[0].split("=", 1)[1])
+        self.assertEqual(list(keys), [JOB])
+        self.assertTrue(keys[JOB].startswith(rp.KEY_PREFIX + "job=" + JOB))
+
+    def test_a_never_skip_event_writes_empty_keys(self):
+        code, lines = self.out_lines(dict(ENV, EVENT_NAME="push"), None)
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[0], "keys={}")
+
+
 class Fingerprint(unittest.TestCase):
     def repo(self, name, lock="a==1\n", wf="name: ci\n"):
         path = Path(self.tmp.name) / name

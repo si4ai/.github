@@ -1,9 +1,9 @@
 # This repo's own PR and issue text scan, called the way a caller repo does.
+# Card 1485: the pull request run is the pr_text job in ci.yml. This file keeps
+# the issue, comment and daily sweeps.
 name: pr_text
 
 on:
-  pull_request:
-    types: [opened, edited, synchronize, reopened]
   issues:
     types: [opened, edited]
   issue_comment:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-text-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  group: pr-text-${{ github.event_name }}-${{ github.event.issue.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

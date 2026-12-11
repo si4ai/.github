@@ -152,3 +152,41 @@ The validator Pass is pinned to a version label. Any merge into `main`
 needs that Pass, together with the Windows job. Prefer to do this once
 per release, on the release-branch fold. If a PR lands on `main` alone,
 it still needs both.
+
+## Standard product pipeline
+
+the-mill, repo-context-optimizer and md2xarticle share one pipeline
+shape. Only the test jobs differ, listed in each repo's `ci/gate.toml`.
+
+- **One `ci.yml`.** A `select` job plans the jobs with the shared
+  `tools/gate_plan.py` and the repo's `ci/gate.toml`. The last job,
+  `ci_gate` (`needs:` every job, `if: always()`), runs the shared judge.
+  Rulesets require `ci_gate` (and `validator` on `main`), not each job.
+- **Into main only.** `into_main` jobs (Windows and the full suites) are
+  planned only for a pull request, queue entry or push onto `main`.
+- **Release tag.** `tag` jobs are planned on a push of a `v*` tag, so the
+  full suites run again when `release.yml` calls `ci.yml` at the tag.
+- **Reuse skip.** A skipped planned job counts only with evidence: the
+  caller passes the `reuse-pass` outputs `passed` and `keys` to the judge
+  as [reuse-pass.md](reuse-pass.md) shows. A bare skip is red.
+- **Shared baseline jobs.** hygiene, pr_text, hidden_code, CodeQL (python
+  and actions), actionlint, the rco dogfood, the role trailer where the
+  repo uses it, and the shared validator caller (pinned by sha, enforced
+  only into `main`, permissions `contents: read`, `pull-requests: read`,
+  `statuses: read`).
+- **Pack jobs.** `.github/workflows/pack.yml`, called once from `ci.yml`
+  with the distribution and CLI names, runs `build_pack` (sdist and
+  wheel, dated by the commit, hash-locked build tools), `check_pack`
+  (`tools/check_pack.py` on the dist and the git tree, with the
+  `SI4AI_PACK_*` profile) and `cli_smoke` (the wheel in a fresh venv from
+  a cwd outside git; `<cli> --version` must print the installed
+  version). `strict: false` makes `check_pack` report only, for a product
+  that still has findings to clean up.
+- **Release.** Each product's `release.yml` calls its own `ci.yml` at the
+  tag, then `.github/workflows/release_verify.yml` (tag on `main`, dist is
+  exactly the tagged wheel and sdist, `check_pack` again), then publishes
+  with trusted publishing from its own `publish_pypi` job. The PyPI
+  publisher is bound to that file and environment. Never upload by hand
+  and never with twine.
+- **Per repo.** Test lists stay in each repo. Only the-mill has the SQL
+  and no-SQL suites; RCO keeps its own validator checks as fold jobs.

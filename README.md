@@ -16,6 +16,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | `tools/` | The scripts the workflows run. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
 | `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
+| `docs/ci-setup.md` | How CI is wired: the path map and job-level skips, selected tests, Windows on merges into main, pins, rulesets and the merge queue, and the gate under trial. |
 
 `tools/check_pr_text.py` and `tools/check_validator_pass.py` live only
 here: the-mill calls these workflows and runs its tests against this
@@ -28,7 +29,10 @@ Fix one of those upstream first, then copy it here.
 card 1485): `plan` in a caller's select job, `judge` in its `ci_gate` job.
 It lives only here. A caller checks this repo out at its pin and keeps
 only its job lists in `ci/gate.toml`; the key list is in the script's
-docstring. `tools/queue_batch.py` (card 1477) chooses which armed pull
+docstring; `into_main` lists jobs planned only for a pull request,
+merge group or push onto main. `judge` counts a job reuse-pass skipped as
+passed only when it proves the skip again (`docs/reuse-pass.md`).
+`tools/queue_batch.py` (card 1477) chooses which armed pull
 requests enter a merge queue together; run it from a clone of the caller.
 Both are moved from repo-context-optimizer, with the-mill's identical
 `queue_batch.py`; their tests are in `tests/`.

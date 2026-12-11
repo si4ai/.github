@@ -1,0 +1,5 @@
+# Build tools for the shared pack.yml build_pack job (setuptools and hatchling
+# backends). Regenerate build.txt with the uv command at its top.
+build
+setuptools>=77
+hatchling>=1.24
