@@ -94,6 +94,8 @@ jobs:
           fi
           python3 .si4ai-github/tools/check_hygiene.py --root . --base "$base" --head "$head" "${event_args[@]}" "${strict_args[@]}"
 
+  # Callers must grant pull-requests: read to the call (a called job may not
+  # ask for more than its caller grants, even when this job is skipped).
   # Hints for the repo that builds rco: the rco under test (the caller's
   # src/), never a published wheel. Never blocks on findings; a usage error
   # or crash (exit 2 or more) fails the job. The notice is skipped in the
