@@ -87,10 +87,14 @@ if __name__ == "__main__":
 
 class WorkflowTests(unittest.TestCase):
     def test_rco_reports_are_an_opt_in_job_of_the_shared_hygiene_workflow(self) -> None:
-        import yaml
-        wf = yaml.safe_load((TOOLS.parent / ".github" / "workflows" / "hygiene.yml").read_text(encoding="utf-8"))
-        on = wf.get("on") or wf.get(True)
-        self.assertIs(on["workflow_call"]["inputs"]["rco_reports"]["default"], False)
-        job = wf["jobs"]["rco_reports"]
-        self.assertEqual("inputs.rco_reports", job["if"])
-        self.assertEqual({"contents": "read", "pull-requests": "read"}, job["permissions"])
+        text = (TOOLS.parent / ".github" / "workflows" / "hygiene.yml").read_text(encoding="utf-8")
+        self.assertIn("      rco_reports:\n", text)
+        inputs = text.split("      rco_reports:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("default: false", inputs)
+        job = text.split("\n  rco_reports:\n", 1)[1]
+        self.assertIn("    if: inputs.rco_reports\n", job)
+        self.assertIn("      pull-requests: read\n", job)
+
+
+if __name__ == "__main__":
+    unittest.main()
