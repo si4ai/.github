@@ -150,41 +150,40 @@ the Office roster.
 
 the-mill needs a complete install to test, so some bugs show only after
 the ship. Starting with 0.8.23, each the-mill release adds a pre-release
-step before its fold into `main`:
+step before its fold into `main`. This is for the-mill only for now.
+
+There are no rc branches. The rc work stays on the plain `release/X.Y.Z`
+branch.
 
 1. The release desk bumps the version on `release/X.Y.Z` to `X.Y.Zrc1`
    (a PR onto the release branch).
-2. validator gives a Pass at that release-branch head. A Pass is tied to
-   the code at a sha, not to the step: whichever comes first, an rc
-   publish or the fold into `main`, needs it. Every build published to
-   PyPI has a Pass at its sha or at an earlier sha it may reuse (see the
-   list below). Nothing is tagged before it.
-3. The release desk tags `vX.Y.ZrcN` on the passed head. the-mill
-   `release.yml` reruns CI and publishes the rc to real PyPI through the
-   same trusted publishing path. An rc tag is accepted only from a commit
-   on `origin/release/X.Y.Z`; a final `vX.Y.Z` tag still needs `main`.
-   PyPI does not list a pre-release as the latest version, and pip skips
-   pre-releases unless the version is pinned or `--pre` is passed.
-4. The pinned rc is installed on the normal the-mill hosts: the shared
-   aws office, which everyone uses, and the dev wall host. There is no
-   separate staging office.
+2. Validator gives a Pass at that release-branch head. A Pass is tied to
+   the code at a sha: whichever comes first, an rc publish or the fold
+   into `main`, needs it. Nothing is tagged before it.
+3. The release desk tags `vX.Y.ZrcN` on the passed release-branch head.
+   the-mill `release.yml` reruns CI, runs the release pass gate and
+   publishes the rc to real PyPI through trusted publishing. An rc tag
+   is accepted only from a commit on `origin/release/X.Y.Z`; a final
+   `vX.Y.Z` tag still needs `main`. PyPI does not list a pre-release as
+   the latest version, and pip skips pre-releases unless the version is
+   pinned or `--pre` is passed.
+4. The rc is installed with the pin, `the-mill==X.Y.ZrcN`, because
+   `mill update` has no `--pre`. It goes on the normal the-mill hosts:
+   the shared aws office, which everyone uses, and the dev wall host.
+   There is no separate staging office.
 5. gardener dogfoods and measures the rc there. A bug is fixed on the
    release branch and the next rc (`rc2`, `rc3`, ...) goes through the
    same sequence: bump, validator Pass at that head, tag, publish,
    install, measure. Using up version numbers is fine.
-6. Only after gardener confirms the rc post-PyPI do the final bump to
-   `X.Y.Z`, the fold into `main` and the final ship happen. The bump
-   touches only the changelog and the version line, so the rc Pass
-   carries over: the fold and the final `vX.Y.Z` tag need no second one.
+6. Only after gardener confirms an rc do the final bump to `X.Y.Z`, the
+   fold into `main` and the final ship happen.
 
-A later fold, or a final non-rc tag, reuses an earlier Pass when the diff
-from the passed sha touches only these files:
-
-- `CHANGELOG.md`
-- docs (files under `docs/` and other markdown prose)
-- the version line in `pyproject.toml`
-
-Any other file change needs a fresh Pass at the new head.
+A Validator Pass carries over from one sha to a later one, rc to rc and
+rc to final alike, only across changelog files (`CHANGELOG*.md`,
+`changelog.d/**`) and lines that differ only by the old version string
+swapped for the new one. Any other change, including doc or skill
+wording, needs a fresh Pass. See
+[release-pass-gate.md](release-pass-gate.md).
 
 Every other product (repo-context-optimizer, md2xarticle and the rest)
 keeps its current flow, with no rc: gardener confirms from the
@@ -197,10 +196,6 @@ The validator Pass is pinned to a version label. Any merge into `main`
 needs that Pass, together with the Windows job. Prefer to do this once
 per release, on the release-branch fold. If a PR lands on `main` alone,
 it still needs both.
-The same Pass rule covers every build published to PyPI. The Pass is tied
-to the code at a sha: whichever comes first, a pre-release publish (the-mill
-rcN) or the fold, needs it, and a later fold or final tag reuses it only
-when the diff touches just the changelog, docs and the version line.
 
 ## No PyPI publish without a Validator Pass
 
