@@ -5,7 +5,8 @@ Shared by every si4ai repo (the composite actions reuse-pass and reuse-key call
 it); a repo keeps no copy. Two modes, standard library only, read-only GitHub API use:
 
   python3 tools/reuse_pass.py --key JOB      print `key=<fingerprint>` for GITHUB_OUTPUT
-  python3 tools/reuse_pass.py --jobs "A B"   write `passed=<json>` to GITHUB_OUTPUT
+  python3 tools/reuse_pass.py --jobs "A B"   write `keys=<json>` and `passed=<json>` to GITHUB_OUTPUT
+                                             (keys lets the gate prove a skip again: gate_plan judge)
 
 A job records its fingerprint in the name of a step (`reuse-key ...`, set
 from --key), which the jobs API shows. The lookup recomputes the
@@ -315,6 +316,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
     no = refusal(env, args.never_base)
     if no:
         print("reuse: " + no + "; every job runs")
+        emit("keys", "{}")
         emit("passed", json.dumps({j: "" for j in jobs}, sort_keys=True, separators=(",", ":")))
         return 0
     repo, head, token = env.get("GITHUB_REPOSITORY", ""), env.get("HEAD_SHA", ""), env.get("GH_TOKEN", "")
@@ -324,6 +326,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
     get = fetch or (lambda path: http_fetch(path, token))
     comps = components(env, root, args.workflow, args.lock_glob)
     keys = {j: key_for(j, comps) for j in jobs}
+    emit("keys", json.dumps(keys, sort_keys=True, separators=(",", ":")))
     try:
         found = find(get, repo, env.get("PR_NUMBER", ""), head, jobs, keys, args.workflow)
     except ApiError as exc:
