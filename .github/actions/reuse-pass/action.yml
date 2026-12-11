@@ -30,6 +30,9 @@ outputs:
   passed:
     description: JSON object, job name to the URL of the earlier passing job, or "" when it must run.
     value: ${{ steps.reuse.outputs.passed }}
+  keys:
+    description: JSON object, job name to its fingerprint key ("" when a part is unknown); the shared gate reads it to prove a skip.
+    value: ${{ steps.reuse.outputs.keys }}
 runs:
   using: composite
   steps:

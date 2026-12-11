@@ -28,7 +28,10 @@ Fix one of those upstream first, then copy it here.
 card 1485): `plan` in a caller's select job, `judge` in its `ci_gate` job.
 It lives only here. A caller checks this repo out at its pin and keeps
 only its job lists in `ci/gate.toml`; the key list is in the script's
-docstring. `tools/queue_batch.py` (card 1477) chooses which armed pull
+docstring; `into_main` lists jobs planned only for a pull request,
+merge group or push onto main. `judge` counts a job reuse-pass skipped as
+passed only when it proves the skip again (`docs/reuse-pass.md`).
+`tools/queue_batch.py` (card 1477) chooses which armed pull
 requests enter a merge queue together; run it from a clone of the caller.
 Both are moved from repo-context-optimizer, with the-mill's identical
 `queue_batch.py`; their tests are in `tests/`.

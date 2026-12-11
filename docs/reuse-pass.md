@@ -82,6 +82,56 @@ The heavy job adds `needs: reuse` and
 after checkout and setup-python with `reuse-key`, and the required check
 (a small wrapper job) accepts `skipped` only when the output holds a link.
 
+## The shared gate proves a reused skip again
+
+A caller on the single-workflow gate (`tools/gate_plan.py`) needs no wrapper
+job. Its `ci_gate` job passes the reuse job's outputs to `judge`, which counts
+a skipped planned job as passed only when it proves the skip again:
+
+- the reuse job succeeded and the event may skip at all (the same policy as
+  above, so merge groups, pushes and pull requests onto main never count a skip);
+- `passed` links the job to an earlier workflow job and `keys` gives its key;
+- a fresh lookup finds that same run as the newest conclusive result for the
+  job, a success, with that key step.
+
+A newer failure, a failed or other-fingerprint run, a missing link or key, or
+any lookup error (a rate limit included) leaves the job not passed and the
+gate red. A skipped job with no link is red as before. Without `REUSED` the
+judge makes no API call.
+
+```yaml
+  reuse:
+    # as above, plus:
+    outputs:
+      passed: ${{ steps.reuse.outputs.passed }}
+      keys: ${{ steps.reuse.outputs.keys }}
+  ci_gate:
+    needs: [select, reuse, pytest_a]   # every job
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    steps:
+      # check out si4ai/.github at its pin into .si4ai-github, then:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.select.outputs.plan }}
+          REUSED: ${{ needs.reuse.outputs.passed }}
+          REUSE_KEYS: ${{ needs.reuse.outputs.keys }}
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: python3 .si4ai-github/tools/gate_plan.py judge
+```
+
+Plan `reuse` in `always` so the judge expects it to run. Only a job without a
+matrix can be reused this way (its needs key is its check run name).
+
 ## Gates read attempts
 
 `ci_gate_jobs.collapse()` gives a gate one verdict per job name over every
