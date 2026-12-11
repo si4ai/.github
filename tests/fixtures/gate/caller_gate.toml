@@ -1,0 +1,13 @@
+# A caller ci/gate.toml as repo-context-optimizer keeps it; tests/test_gate_plan.py reads it.
+always = ["hygiene", "hygiene_report", "role_trailer_report"]
+flagged = ["pytest", "pytest_windows", "package", "hidden_code_report", "copy_matches_shared"]
+event_jobs.pull_request = ["pr_text"]
+event_jobs.push = ["update_store"]
+flag_events.notice_report.not = ["merge_group"]
+flag_events.diff_affected_report.only = ["pull_request"]
+
+[fold]
+job = "validator_checks"
+flag = "config_tamper"
+base = "main"
+head_prefix = "release/"

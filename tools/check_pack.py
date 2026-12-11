@@ -27,7 +27,8 @@ listed in NAME_TOKEN_REVIEWED.
 A complete IP outside the documentation ranges fails in the wheel, the sdist,
 git-tracked files (including comments), and git commit messages. That scan
 runs in CI. Loopback, unspecified, and the mill-join prefixes
-192.168.1. / 192.168.1.% / 192.168.1.* may stay.
+192.168.1. / 192.168.1.% / 192.168.1.* may stay. Exact strings in
+ADDRESS_ALLOWLIST may stay; those are product versions, not hosts.
 
 A home path with a concrete login segment (C:\\Users\\<name>, /home/<name>,
 /Users/<name>) and an email address outside the placeholder domains fail in
@@ -57,6 +58,9 @@ import sys
 import tarfile
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common_allow  # noqa: E402
 
 BINARY_SUFFIXES = (".exe", ".dll", ".so", ".dylib", ".bin")
 EMAIL_RE = re.compile(
@@ -114,7 +118,14 @@ _IPV6_RE = re.compile(
 )
 
 
+# Exact complete-IP-shaped tokens that are product versions, not hosts: the
+# [address] section of tools/common_allow.txt.
+ADDRESS_ALLOWLIST = common_allow.ADDRESS
+
+
 def _ipv4_allowed(text: str) -> bool:
+    if text in ADDRESS_ALLOWLIST:
+        return True
     try:
         ip = ipaddress.ip_address(text)
     except ValueError:
@@ -320,72 +331,9 @@ def text_has_personal_email(text: str) -> bool:
 
 
 # Neutral Title-case tokens that may appear in commit messages. Casefold
-# compare only; never a list of personal names.
-DESK_WORD_ALLOWLIST = frozenset(
-    {
-        "across", "add", "address", "admin", "after", "against", "agent",
-        "agents", "alamofire", "all", "also", "and", "another", "any",
-        "apache", "api", "apply", "archive", "assert", "async",
-        "auditor", "auth", "aws", "base", "before", "below", "between", "body",
-        "book", "both", "branch", "bridge", "brief", "briefed",
-        "briefings", "briefs", "build", "builder", "bump", "but",
-        "by", "cache", "call", "card", "cards", "case", "change",
-        "changed", "changes", "changelog", "check", "cherry", "children", "claim", "claims", "class",
-        "clean", "client", "clip", "close", "cobol", "code", "cold", "command",
-        "column", "columns", "commit", "commits", "compare", "concurrency", "conflict",
-        "conflicts", "connect", "connection", "constants", "cop", "correct", "count", "counts",
-        "cplusplus", "cpp", "create", "csharp", "css", "cursor", "cut", "data", "db", "default", "delete",
-        "depth", "design", "desk", "desks", "did", "docs", "doctrine", "document",
-        "documentation", "dogfood", "drop", "dynamic", "each", "edge", "edges", "else",
-        "email", "empty", "end", "entry", "error", "errors",
-        "every", "evidence", "example", "expect", "fail", "false",
-        "fastapi", "fetch", "few", "file", "files", "find", "findable",
-        "first", "fix", "fixtures", "flag", "floor", "focus", "follow",
-        "for", "forest", "from", "front", "full", "function", "functions",
-        "garden", "gardener", "gemfile", "get", "git", "gitlab", "given",
-        "glance", "go", "golang", "graph", "graphs", "group", "high",
-        "hold", "holds", "home", "host", "hosts", "how",
-        "however", "http", "https", "hygiene", "install", "into",
-        "issue", "issues", "item", "items", "its", "java", "javascript", "join", "json",
-        "keep", "key", "kotlin", "label", "labels", "lan", "languages", "large",
-        "last", "later", "layout", "least", "left", "letter", "letters",
-        "like", "linux", "list", "load", "local", "lock",
-        "log", "loop", "loops", "mail", "main", "make",
-        "mark", "markdown", "measure", "merge", "message", "messages", "mill",
-        "miss", "move", "must", "mysql", "name", "names",
-        "need", "new", "newtonsoft", "next", "node", "none", "not",
-        "note", "notes", "now", "null", "object", "objects",
-        "off", "office", "one", "only", "open", "opened",
-        "option", "options", "ord", "order", "other", "out",
-        "over", "own", "pack", "package", "page", "pane", "panel",
-        "parent", "part", "pass", "path", "paths", "peek",
-        "pending", "per", "performance", "personal", "php", "placeholder", "plan",
-        "plans", "podfile", "poll", "port", "power", "powershell", "print", "private",
-        "project", "projects", "public", "pull", "push", "python",
-        "query", "rakefile", "read", "readme", "ready", "record", "records",
-        "refuse", "regression", "release", "render", "reply", "report", "request", "requests",
-        "require", "reset", "resolver", "response", "result", "results", "return", "review",
-        "rewrite", "right", "role", "room", "rooms", "root",
-        "row", "rows", "ruby", "run", "rust", "same", "say", "scan",
-        "scanner", "score", "script", "see", "select", "send", "session",
-        "set", "several", "shell", "ship", "shipper", "show", "since",
-        "skip", "small", "some", "sources", "speech", "sql", "start",
-        "status", "still", "stop", "string", "stub", "style", "such",
-        "summary", "swift", "sync", "table", "tables", "tag", "tags",
-        "take", "target", "task", "test", "tests", "text", "than",
-        "that", "the", "their", "them", "then", "there",
-        "these", "they", "this", "those", "thread", "through",
-        "tip", "title", "todo", "todos", "token", "tokens",
-        "tool", "tools", "top", "trail", "tree", "true",
-        "try", "type", "typescript", "under", "unit", "unix", "unreleased", "until", "update",
-        "updates", "use", "used", "user", "users", "using",
-        "validator", "value", "values", "verb", "verbs", "version",
-        "via", "view", "wait", "wall", "want", "warm",
-        "when", "where", "which", "while", "who", "why",
-        "will", "windows", "with", "without", "work", "write",
-        "xcode", "yes", "yet", "you", "your",
-    }
-)
+# compare only; never a list of personal names. Data, not code: the
+# [anywhere] section of tools/common_allow.txt.
+DESK_WORD_ALLOWLIST = common_allow.ANYWHERE
 
 # History-scrub tip on main (2026-10-12). Name-token scan covers commits
 # reachable after this cut only; older subjects stay under path/email/address rules.
@@ -443,7 +391,6 @@ _LINE_START_RE = re.compile(
 # optional emphasis opener. Sentence case puts a capital
 # there too, mid-line (#724: "... under 2 KB. Live 0.7.14, ...").
 _SENTENCE_START_RE = re.compile(r"(?<=[.!?])[\"')\]*]*[ \t]+\*{0,3}([A-Z][a-z]{2,20})\b")
-_WORDS_FILE = Path(__file__).resolve().parent / "hygiene_words.txt"
 _LOWER_WORD_RE = re.compile(r"\b[a-z]{3,21}\b")
 
 # Markdown heading and table header lines. Sentence case and Title Case both
@@ -511,7 +458,7 @@ def _heading_token_starts(text: str) -> set[int]:
 
 
 def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str]:
-    """Lower-case words in the HEAD tree (or the index), plus hygiene_words.txt.
+    """Lower-case words in the HEAD tree (or the index), plus the common allow list.
 
     A word the tree uses in lower case is an ordinary word; a name never is.
     A git error leaves only the word file, which is stricter, never looser.
@@ -527,13 +474,7 @@ def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str
         words.update(_LOWER_WORD_RE.findall(raw.decode("utf-8", "replace")))
     except (OSError, subprocess.CalledProcessError):
         pass
-    try:
-        for ln in _WORDS_FILE.read_text(encoding="utf-8").splitlines():
-            ln = ln.split("#", 1)[0].strip()
-            if ln:
-                words.add(ln.casefold())
-    except OSError:
-        pass
+    words.update(common_allow.LINE_START | common_allow.ANYWHERE)
     return words
 
 
@@ -774,8 +715,17 @@ def _has_local_home_user(text: str, pats: tuple[re.Pattern[str], ...]) -> bool:
     return False
 
 
+ROOT_ENV = "SI4AI_CHECK_ROOT"
+
+
 def mill_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+    """The repo being checked: SI4AI_CHECK_ROOT, else the folder above tools/.
+
+    A hook runs this file from a cache outside the repo, so it names the repo
+    through the variable; a workflow that moves tools/ into the repo needs none.
+    """
+    given = os.environ.get(ROOT_ENV, "").strip()
+    return Path(given).resolve() if given else Path(__file__).resolve().parents[1]
 
 
 

@@ -1,0 +1,59 @@
+# Skip a test job only when an identical run already passed (tools/reuse_pass.py).
+# Call it in its own small job and gate the heavy jobs on its `passed` output:
+#   if: fromJSON(needs.reuse.outputs.passed).JOB == ''
+# The job needs: contents: read, actions: read, checks: read, pull-requests: read.
+# It checks the caller out (the pull request's merge ref, the code the tests run)
+# and never skips on merge_group, push, tags, a pull request onto the never-base
+# branch, or a fork. A rate limit or API error fails the job red.
+name: reuse-pass
+description: Find test jobs that already passed with an identical fingerprint.
+inputs:
+  jobs:
+    description: Space-separated job names to look up.
+    required: true
+  python-version:
+    description: The Python the test jobs use, as the jobs set it up.
+    required: true
+  workflow:
+    description: The caller workflow file whose jobs are looked up.
+    default: .github/workflows/ci.yml
+  lock-glob:
+    description: Glob of the lock or constraints files the jobs install from.
+    default: tools/ci-lock/*.txt
+  never-base:
+    description: A pull request onto this branch never skips.
+    default: main
+  token:
+    description: Read-only token for the API lookups.
+    default: ${{ github.token }}
+outputs:
+  passed:
+    description: JSON object, job name to the URL of the earlier passing job, or "" when it must run.
+    value: ${{ steps.reuse.outputs.passed }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+    - id: reuse
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        REUSE_JOBS: ${{ inputs.jobs }}
+        REUSE_WORKFLOW: ${{ inputs.workflow }}
+        REUSE_LOCK_GLOB: ${{ inputs.lock-glob }}
+        REUSE_NEVER_BASE: ${{ inputs.never-base }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python "$ACTION_PATH/../../../tools/reuse_pass.py" --jobs "$REUSE_JOBS" \
+          --workflow "$REUSE_WORKFLOW" --lock-glob "$REUSE_LOCK_GLOB" --never-base "$REUSE_NEVER_BASE"

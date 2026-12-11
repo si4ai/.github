@@ -1,0 +1,49 @@
+# Shared Validator Pass carry-forward, called by si4ai public repos. See
+# tools/validator_carry.py and docs/validator-carry.md.
+#
+# Reports CARRIED when the Validator App already passed this exact code
+# (same tree by default) on an earlier commit of this same pull request, and
+# NONE otherwise; it passes either way and fails only on a lookup error. The
+# check is the job named validator_carry, a context of its own that is never
+# `validator`. It posts no status: it needs no write permission.
+#
+# The caller sets the triggers and grants contents: read, pull-requests: read
+# and statuses: read. Pin the uses: line to a full commit sha of this repo.
+name: validator_carry
+
+on:
+  workflow_call:
+    inputs:
+      key:
+        description: "tree (default: same code) or sha (same commit only)"
+        type: string
+        required: false
+        default: tree
+
+permissions:
+  contents: read
+
+jobs:
+  validator_carry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      # This repo at the exact commit the caller pinned in its uses: line.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          VALIDATOR_CARRY_KEY: ${{ inputs.key }}
+        run: python3 .si4ai-github/tools/validator_carry.py

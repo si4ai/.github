@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
-"""Hygiene report for a git commit range, head message, and PR text.
+"""Hygiene report for a git commit range, a work tree, head message, and PR text.
 
 flags personal identifiers, secrets, home paths, non-documentation
 addresses, emails outside placeholder domains, title-case name tokens
 that are not ordinary words, typographic marks, byte-order marks, and
-junk files. It scans added diff lines, added paths (including a
-byte-order-mark prefix check on those blobs), each commit message in
-the range, and, when an event file is given, the pull-request title
-and body. --staged scans index blobs the same way.
+junk files. The default is a range scan: added diff lines, added paths
+(including a byte-order-mark prefix check on those blobs), each commit
+message in the range, and, when an event file is given, the
+pull-request title and body. --staged scans index blobs the same way.
+--tree scans the work tree (and, with --base, commit messages in the
+range too). --selftest runs a planted fixture in the caller and exits
+0 only when the expected kinds are reported.
 
 Findings name the kind and the path or commit, never the matched text.
-This is a visible report, not a merge gate.
+This is a visible report, not a merge gate; --strict exits 1 when any
+are found.
 
 Options come from flags or from ci/hygiene.toml (optional). There are
-no product-specific defaults.
+no product-specific defaults. File-scan word lists stay per repo
+(words_file and words). exclude, marks_allowed, deny_list and
+selftest_fixture are optional caller config.
 
 git only, no network. standard library only.
 
   python3 tools/check_hygiene.py --base REV [--head REV] [--root DIR]
       [--event PATH] [--config PATH] [--words-file PATH] [--json] [--strict]
   python3 tools/check_hygiene.py --staged [--root DIR] [--strict]
+  python3 tools/check_hygiene.py --tree [--base REV] [--root DIR] [--strict]
+  python3 tools/check_hygiene.py --selftest [--root DIR] [--config PATH]
 
 exits 0 by default even with findings; --strict exits 1 when any are found.
-a git failure or bad config exits 2.
+--selftest exits 0 on a clean proof, 1 when a form is wrong, 2 when the
+fixture is missing. a git failure or bad config exits 2.
 """
 from __future__ import annotations
 
@@ -33,12 +42,59 @@ import re
 import subprocess
 import sys
 import tomllib
-from dataclasses import asdict, dataclass
+import os
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common_allow  # noqa: E402
 
 DEFAULT_CONFIG_REL = "ci/hygiene.toml"
 DEFAULT_WORDS_REL = "tools/hygiene_words.txt"
 DEFAULT_ROLES = ("auditor", "builder", "validator", "desk")
+DEFAULT_PLANT_REL = "tools/testdata/hygiene_plant.txt"
+MAX_BYTES = 2_000_000
+SKIP_DIR_NAMES = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "build",
+        "dist",
+    }
+)
+SKIP_SUFFIXES = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".pdf",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        ".zip",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".whl",
+        ".so",
+        ".dylib",
+        ".dll",
+        ".exe",
+        ".pyc",
+        ".pyo",
+        ".pyd",
+    }
+)
 
 EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"
@@ -241,9 +297,16 @@ class HygieneConfig:
     roles: tuple[str, ...] = DEFAULT_ROLES
     words_file: str = DEFAULT_WORDS_REL
     extra_words: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+    marks_allowed: tuple[str, ...] = ()
+    deny_list: str | None = None
+    selftest_fixture: str = DEFAULT_PLANT_REL
+    addresses: tuple[str, ...] = ()
 
 
-def _ipv4_allowed(text: str) -> bool:
+def _ipv4_allowed(text: str, extra: tuple[str, ...] = ()) -> bool:
+    if text in common_allow.ADDRESS or text in extra:
+        return True
     try:
         ip = ipaddress.ip_address(text)
     except ValueError:
@@ -255,7 +318,9 @@ def _ipv4_allowed(text: str) -> bool:
     return any(ip in net for net in _DOC_V4)
 
 
-def _ipv6_allowed(token: str) -> bool:
+def _ipv6_allowed(token: str, extra: tuple[str, ...] = ()) -> bool:
+    if token in extra:
+        return True
     if "::" not in token and not any(c in "abcdefABCDEF" for c in token):
         return True
     try:
@@ -272,14 +337,14 @@ def _ipv6_allowed(token: str) -> bool:
     return bool(ip in _DOC_V6)
 
 
-def text_has_forbidden_address(text: str) -> bool:
+def text_has_forbidden_address(text: str, extra: tuple[str, ...] = ()) -> bool:
     if not text:
         return False
     for match in _IPV4_RE.finditer(text):
-        if not _ipv4_allowed(match.group(1)):
+        if not _ipv4_allowed(match.group(1), extra):
             return True
     for match in _IPV6_RE.finditer(text):
-        if not _ipv6_allowed(match.group(1)):
+        if not _ipv6_allowed(match.group(1), extra):
             return True
     return False
 
@@ -425,9 +490,10 @@ def ordinary_words(
 ) -> tuple[set[str], set[str]]:
     """Return (allow, vocab).
 
-    allow is the words file plus config extras, used for mid-line tokens.
-    vocab is allow plus lower-case words in the tree, used at line and
-    sentence starts.
+    allow is this repo's words file plus config extras, used for mid-line
+    tokens. vocab is allow plus lower-case words in the tree, used at
+    line and sentence starts. The shared tools/common_allow.txt list is
+    for check_pack and pr_text only; a file scan uses only this list.
     """
     allow = load_word_file(words_file)
     allow.update(w.casefold() for w in extra if w)
@@ -473,10 +539,16 @@ def text_has_personal_name_token(
 
 
 def kinds_in_text(
-    text: str, allow: set[str], vocab: set[str], *, title: bool = False
+    text: str,
+    allow: set[str],
+    vocab: set[str],
+    *,
+    title: bool = False,
+    deny: tuple[str, ...] = (),
+    addresses: tuple[str, ...] = (),
 ) -> list[str]:
     out: list[str] = []
-    if text_has_forbidden_address(text):
+    if text_has_forbidden_address(text, addresses):
         out.append("non-documentation address")
     if text_has_personal_home_path(text):
         out.append("home path with a login name")
@@ -486,10 +558,34 @@ def kinds_in_text(
         out.append(f"credential shape ({cred})")
     if text_has_personal_name_token(text, allow, vocab, title=title):
         out.append("personal name token")
+    if deny:
+        folded = text.casefold()
+        for word in deny:
+            if word and word in folded:
+                out.append("deny-list")
+                break
     mark = text_mark(text)
     if mark is not None:
         out.append(f"typographic mark U+{mark:04X}")
     return out
+
+
+def _string_list(data: dict, key: str) -> tuple[str, ...] | None:
+    val = data.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+        raise OSError(f"config {key} must be a list of strings")
+    return tuple(item.strip() for item in val if item.strip())
+
+
+def _string_opt(data: dict, key: str) -> str | None:
+    val = data.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise OSError(f"config {key} must be a string")
+    return val.strip() or None
 
 
 def load_hygiene_config(
@@ -515,43 +611,42 @@ def load_hygiene_config(
                 isinstance(item, str) and item.strip() for item in file_roles
             ):
                 raise OSError("config roles must be a list of strings")
-            cfg = HygieneConfig(
-                roles=tuple(item.strip() for item in file_roles),
-                words_file=cfg.words_file,
-                extra_words=cfg.extra_words,
-            )
+            cfg = replace(cfg, roles=tuple(item.strip() for item in file_roles))
         file_words = data.get("words_file")
         if file_words is not None:
             if not isinstance(file_words, str) or not file_words.strip():
                 raise OSError("config words_file must be a string")
-            cfg = HygieneConfig(
-                roles=cfg.roles,
-                words_file=file_words.strip(),
-                extra_words=cfg.extra_words,
-            )
+            cfg = replace(cfg, words_file=file_words.strip())
         extra = data.get("words")
         if extra is not None:
             if not isinstance(extra, list) or not all(isinstance(item, str) for item in extra):
                 raise OSError("config words must be a list of strings")
-            cfg = HygieneConfig(
-                roles=cfg.roles,
-                words_file=cfg.words_file,
+            cfg = replace(
+                cfg,
                 extra_words=tuple(item.strip() for item in extra if item.strip()),
             )
+        exclude = _string_list(data, "exclude")
+        if exclude is not None:
+            cfg = replace(cfg, exclude=exclude)
+        marks = _string_list(data, "marks_allowed")
+        if marks is not None:
+            cfg = replace(cfg, marks_allowed=marks)
+        deny = data.get("deny_list")
+        if deny is not None:
+            if not isinstance(deny, str):
+                raise OSError("config deny_list must be a string")
+            cfg = replace(cfg, deny_list=deny.strip() or None)
+        plant = _string_opt(data, "selftest_fixture")
+        if plant is not None:
+            cfg = replace(cfg, selftest_fixture=plant)
+        addresses = _string_list(data, "addresses")
+        if addresses is not None:
+            cfg = replace(cfg, addresses=addresses)
     if roles:
-        cfg = HygieneConfig(
-            roles=tuple(item.strip() for item in roles if item.strip()),
-            words_file=cfg.words_file,
-            extra_words=cfg.extra_words,
-        )
+        cfg = replace(cfg, roles=tuple(item.strip() for item in roles if item.strip()))
     if words_file:
-        cfg = HygieneConfig(
-            roles=cfg.roles,
-            words_file=words_file,
-            extra_words=cfg.extra_words,
-        )
+        cfg = replace(cfg, words_file=words_file)
     return cfg
-
 
 def _git(root: Path, *args: str) -> bytes:
     try:
@@ -637,12 +732,22 @@ def _commit_added(root: Path, rev: str) -> tuple[list[_RawEntry], str]:
     return paths, "\n".join(added_lines)
 
 
+
 def _scan_text(
-    where: str, text: str, allow: set[str], vocab: set[str], *, title: bool = False
+    where: str,
+    text: str,
+    allow: set[str],
+    vocab: set[str],
+    *,
+    title: bool = False,
+    deny: tuple[str, ...] = (),
+    addresses: tuple[str, ...] = (),
 ) -> list[Finding]:
     return [
         Finding(kind=kind, where=where)
-        for kind in kinds_in_text(text, allow, vocab, title=title)
+        for kind in kinds_in_text(
+            text, allow, vocab, title=title, deny=deny, addresses=addresses
+        )
     ]
 
 
@@ -655,11 +760,14 @@ def _word_sets(root: Path, cfg: HygieneConfig) -> tuple[set[str], set[str]]:
 
 def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Finding]:
     allow, vocab = _word_sets(root, cfg)
+    deny = deny_words(root, cfg)
     findings: list[Finding] = []
     for rev in _rev_list(root, base, head):
         short = rev[:12]
         _name, _email, body = _commit_meta(root, rev)
-        findings.extend(_scan_text(f"git commit {short}", body, allow, vocab, title=True))
+        findings.extend(
+            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
+        )
         paths, added = _commit_added(root, rev)
         for entry in paths:
             kind = junk_kind(entry.path)
@@ -673,7 +781,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
                 raise OSError(f"cannot read blob {entry.oid}: {exc}") from exc
             if blob_has_bom(blob):
                 findings.append(Finding(kind="byte-order mark", where=entry.path))
-        findings.extend(_scan_text(f"git commit {short} diff", added, allow, vocab))
+        findings.extend(_scan_text(f"git commit {short} diff", added, allow, vocab, deny=deny, addresses=cfg.addresses))
     return findings
 
 
@@ -699,10 +807,15 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
     added diff lines, not unchanged prose already on the branch. A
     byte-order mark or typographic mark on an unchanged line of a
     staged file still fails, because those are read from the blob.
+    Paths in exclude are skipped. Typographic marks under marks_allowed
+    are skipped.
     """
     allow, vocab = _word_sets(root, cfg)
+    deny = deny_words(root, cfg)
     findings: list[Finding] = []
     for entry in _staged_paths(root):
+        if path_is_under(entry.path, cfg.exclude):
+            continue
         kind = junk_kind(entry.path)
         if kind:
             findings.append(Finding(kind=f"junk file ({kind})", where=entry.path))
@@ -716,11 +829,14 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
             findings.append(Finding(kind="byte-order mark", where=entry.path))
         if b"\0" in blob[:8000]:
             continue
-        mark = text_mark(blob.decode("utf-8", "replace"))
+        if path_is_under(entry.path, cfg.marks_allowed):
+            mark = None
+        else:
+            mark = text_mark(blob.decode("utf-8", "replace"))
         if mark is not None:
             findings.append(Finding(kind=f"typographic mark U+{mark:04X}", where=entry.path))
     added = _staged_added_text(root)
-    for kind in kinds_in_text(added, allow, vocab):
+    for kind in kinds_in_text(added, allow, vocab, deny=deny, addresses=cfg.addresses):
         if kind.startswith("typographic mark"):
             continue
         findings.append(Finding(kind=kind, where="staged diff"))
@@ -758,12 +874,230 @@ def to_markdown(findings: list[Finding], base: str, head: str) -> str:
     return "\n".join(lines)
 
 
+
+def path_is_under(rel: str, prefixes: tuple[str, ...]) -> bool:
+    """True when rel equals a prefix or is under it, using posix paths."""
+    norm = rel.replace("\\", "/").lstrip("./")
+    for raw in prefixes:
+        prefix = raw.replace("\\", "/").lstrip("./").rstrip("/")
+        if not prefix:
+            continue
+        if norm == prefix or norm.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def rel_where(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def load_deny_list(path: Path | None) -> tuple[str, ...]:
+    if path is None:
+        return ()
+    if not path.is_file():
+        raise OSError(f"deny-list not found: {path}")
+    words: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        words.append(line.casefold())
+    return tuple(words)
+
+
+def deny_words(root: Path, cfg: HygieneConfig) -> tuple[str, ...]:
+    if not cfg.deny_list:
+        return ()
+    path = Path(cfg.deny_list)
+    if not path.is_absolute():
+        path = root / path
+    return load_deny_list(path)
+
+
+def iter_tree_files(root: Path, excluded: set[Path]):
+    root = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name not in SKIP_DIR_NAMES and not name.endswith(".egg-info")
+        ]
+        for name in filenames:
+            if name in SKIP_DIR_NAMES:
+                continue
+            path = Path(dirpath) / name
+            if path.suffix.lower() in SKIP_SUFFIXES:
+                continue
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved in excluded:
+                continue
+            try:
+                resolved.relative_to(root)
+            except ValueError:
+                continue
+            yield resolved
+
+
+def excluded_paths(root: Path, cfg: HygieneConfig) -> set[Path]:
+    out: set[Path] = set()
+    for rel in cfg.exclude:
+        path = (root / rel).resolve()
+        if path.exists():
+            out.add(path)
+    return out
+
+
+def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
+    """Scan every text file in the work tree, honouring exclude and marks_allowed."""
+    allow, vocab = _word_sets(root, cfg)
+    deny = deny_words(root, cfg)
+    excluded = excluded_paths(root, cfg)
+    findings: list[Finding] = []
+    for path in iter_tree_files(root, excluded):
+        where = rel_where(path, root)
+        if path_is_under(where, cfg.exclude):
+            continue
+        kind = junk_kind(where)
+        if kind:
+            findings.append(Finding(kind=f"junk file ({kind})", where=where))
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if not data:
+            continue
+        if blob_has_bom(data):
+            findings.append(Finding(kind="byte-order mark", where=where))
+        if len(data) > MAX_BYTES or b"\0" in data[:8192]:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for item in kinds_in_text(text, allow, vocab, deny=deny, addresses=cfg.addresses):
+            if item.startswith("typographic mark") and path_is_under(where, cfg.marks_allowed):
+                continue
+            findings.append(Finding(kind=item, where=where))
+    return findings
+
+
+def scan_commit_messages(
+    root: Path, base: str, head: str, cfg: HygieneConfig
+) -> list[Finding]:
+    """Scan commit messages in BASE..HEAD, not the diffs (the --tree range)."""
+    allow, vocab = _word_sets(root, cfg)
+    deny = deny_words(root, cfg)
+    findings: list[Finding] = []
+    for rev in _rev_list(root, base, head):
+        short = rev[:12]
+        _name, _email, body = _commit_meta(root, rev)
+        findings.extend(
+            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
+        )
+    return findings
+
+
+# Each planted form, keyed by its label in the fixture, and the kind it
+# must report. A form is the labelled line plus any lines up to the next
+# blank line, so a multi-line PEM block counts as one form. Kinds are this
+# scanner's names. Name-token findings are ignored: the fixture proves
+# email, home path, secret and mark rules, not the word list.
+PLANT_FORMS: dict[str, str] = {
+    "email": "email outside placeholder domains",
+    "windows home": "home path with a login name",
+    "posix home": "home path with a login name",
+    "macos home": "home path with a login name",
+    "wsl share": "home path with a login name",
+    "wsl share forward slashes": "home path with a login name",
+    "wsl localhost share": "home path with a login name",
+    "wsl localhost share forward slashes": "home path with a login name",
+    "wsl mnt windows home": "home path with a login name",
+    "pem": "credential shape (pem-private-key)",
+    "github token shape": "credential shape (github-pat)",
+    "aws key shape": "credential shape (aws-access-key-id)",
+    "pypi token shape": "credential shape (pypi-token)",
+    "sk key shape": "credential shape (sk-api-key)",
+    "sk project key shape": "credential shape (sk-api-key)",
+}
+PLANT_CLEAN_PREFIX = "clean "
+
+
+def plant_forms(text: str) -> dict[str, str]:
+    """Map each label in the fixture to the text of its form."""
+    forms: dict[str, str] = {}
+    label: str | None = None
+    lines: list[str] = []
+    for raw in text.splitlines() + [""]:
+        if not raw.strip():
+            if label is not None:
+                forms[label] = "\n".join(lines)
+            label, lines = None, []
+            continue
+        if label is None:
+            head, sep, _ = raw.partition(":")
+            if not sep:
+                continue
+            label = head.strip()
+        lines.append(raw)
+    return forms
+
+
+def _selftest_kinds(text: str) -> list[str]:
+    return [k for k in kinds_in_text(text, set(), set()) if k != "personal name token"]
+
+
+def run_selftest(root: Path, cfg: HygieneConfig) -> int:
+    plant = Path(cfg.selftest_fixture)
+    if not plant.is_absolute():
+        plant = root / plant
+    if not plant.is_file():
+        print(
+            f"hygiene self-test: planted fixture missing: {cfg.selftest_fixture}",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        text = plant.read_text(encoding="utf-8")
+    except OSError:
+        print("hygiene self-test: planted fixture could not be read", file=sys.stderr)
+        return 2
+    forms = plant_forms(text)
+    failures: list[str] = []
+    for label, kind in PLANT_FORMS.items():
+        if label not in forms:
+            failures.append(f"form missing from fixture: {label}")
+        elif kind not in _selftest_kinds(forms[label]):
+            failures.append(f"form not reported as {kind}: {label}")
+    clean = [label for label in forms if label.startswith(PLANT_CLEAN_PREFIX)]
+    for label in clean:
+        kinds = _selftest_kinds(forms[label])
+        if kinds:
+            failures.append(f"near miss reported as {', '.join(kinds)}: {label}")
+    if failures:
+        print("hygiene self-test failed:", file=sys.stderr)
+        for line in failures:
+            print(f"- {line}", file=sys.stderr)
+        return 1
+    print(
+        f"hygiene self-test ok: {len(PLANT_FORMS)} planted forms reported, "
+        f"{len(clean)} near misses clean."
+    )
+    return 0
+
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="report hygiene findings in a PR or push range")
     ap.add_argument(
         "--base",
         default=None,
-        help="diff base revision (required unless --staged)",
+        help="diff base revision (required unless --staged, --tree or --selftest)",
     )
     ap.add_argument("--head", default="HEAD", help="diff head revision")
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="git work tree to scan")
@@ -777,9 +1111,15 @@ def main(argv: list[str] | None = None) -> int:
         "--config",
         type=Path,
         default=None,
-        help="toml config (roles, words_file, words); default ci/hygiene.toml if present",
+        help="toml config (roles, words_file, words, exclude, marks_allowed, deny_list, selftest_fixture); default ci/hygiene.toml if present",
     )
     ap.add_argument("--words-file", default=None, help="ordinary-words file, default tools/hygiene_words.txt")
+    ap.add_argument(
+        "--deny-list",
+        type=Path,
+        default=None,
+        help="optional deny-list file (overrides deny_list in the config)",
+    )
     ap.add_argument("--json", action="store_true", help="print JSON instead of markdown")
     ap.add_argument("--strict", action="store_true", help="exit 1 when there are findings")
     ap.add_argument(
@@ -787,15 +1127,36 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="scan staged index blobs instead of a commit range",
     )
+    ap.add_argument(
+        "--tree",
+        action="store_true",
+        help="scan the work tree; with --base, also scan commit messages in the range",
+    )
+    ap.add_argument(
+        "--selftest",
+        action="store_true",
+        help="prove the scanner against the planted fixture and exit",
+    )
     args = ap.parse_args(argv)
-    if not args.staged and not args.base:
-        ap.error("--base is required unless --staged")
+    if not args.staged and not args.tree and not args.selftest and not args.base:
+        ap.error("--base is required unless --staged, --tree or --selftest")
     try:
         root = args.root
         cfg = load_hygiene_config(root, args.config, words_file=args.words_file)
+        if args.deny_list is not None:
+            cfg = replace(cfg, deny_list=str(args.deny_list))
+        if args.selftest:
+            return run_selftest(root, cfg)
         if args.staged:
             base, head = "staged", "index"
             findings = scan_staged(root, cfg)
+        elif args.tree:
+            base, head = "tree", "worktree"
+            findings = scan_tree(root, cfg)
+            if args.base:
+                base = _git(root, "rev-parse", "--verify", f"{args.base}^{{commit}}").decode().strip()
+                head = _git(root, "rev-parse", "--verify", f"{args.head}^{{commit}}").decode().strip()
+                findings.extend(scan_commit_messages(root, base, head, cfg))
         else:
             base = _git(root, "rev-parse", "--verify", f"{args.base}^{{commit}}").decode().strip()
             head = _git(root, "rev-parse", "--verify", f"{args.head}^{{commit}}").decode().strip()
