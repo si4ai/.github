@@ -1,0 +1,263 @@
+# Shared pack jobs, called from each product's ci.yml: build_pack,
+# check_pack and cli_smoke. Ported from the-mill's ci.yml jobs of the same
+# names; the package and CLI names are inputs.
+#
+#   build_pack  sdist and wheel, dated by the commit (SOURCE_DATE_EPOCH),
+#               built with --no-isolation from a hash-locked tool set:
+#               the caller's build_lock, else ci/pack-lock/build.txt here.
+#               Uploads them as the artifact named by `artifact`.
+#   check_pack  tools/check_pack.py from this repo at the caller's pin, on
+#               the built dist and the caller's git tree and history, with
+#               the SI4AI_PACK_* profile from the inputs. strict: false
+#               prints the findings and passes (report only), for a
+#               product that has not cleaned up yet.
+#   cli_smoke   installs the built wheel into a fresh venv from a cwd that is
+#               not a git tree, then requires `<cli> --version` to print the
+#               installed version. smoke_lock (a --require-hashes lock in the
+#               caller) installs the dependencies first; without it the
+#               wheel installs with --no-deps unless install_deps is true.
+#               smoke_run adds the caller's own commands (bash, same cwd,
+#               venv first on PATH).
+#
+# Every action is pinned to a full sha. No secrets except the optional
+# private-name list for check_pack, passed in env only and never printed.
+name: pack
+
+on:
+  workflow_call:
+    inputs:
+      dist_name:
+        description: "Distribution name as in pyproject (e.g. repo-context-optimizer)"
+        type: string
+        required: true
+      cli:
+        description: "Console script the wheel installs (e.g. rco)"
+        type: string
+        required: true
+      packages:
+        description: "Comma list of top-level import packages (default: the normalized dist name)"
+        type: string
+        required: false
+        default: ""
+      src:
+        description: "Repo folder holding the packages (src for a src layout, empty for flat)"
+        type: string
+        required: false
+        default: ""
+      sdist_extra:
+        description: "Comma list of extra sdist root entries the product ships on purpose"
+        type: string
+        required: false
+        default: ""
+      python_version:
+        type: string
+        required: false
+        default: "3.12"
+      build_lock:
+        description: "Caller's --require-hashes build-tool lock (default: this repo's ci/pack-lock/build.txt)"
+        type: string
+        required: false
+        default: ""
+      strict:
+        description: "check_pack findings fail the job (false: report only)"
+        type: boolean
+        required: false
+        default: true
+      smoke_lock:
+        description: "Caller's --require-hashes lock with the wheel's runtime dependencies"
+        type: string
+        required: false
+        default: ""
+      install_deps:
+        description: "Without smoke_lock, let pip resolve the wheel's dependencies (not hash-checked)"
+        type: boolean
+        required: false
+        default: false
+      version_args:
+        type: string
+        required: false
+        default: "--version"
+      smoke_run:
+        description: "Extra bash run after the version check, in the smoke cwd"
+        type: string
+        required: false
+        default: ""
+      artifact:
+        type: string
+        required: false
+        default: "dist"
+    secrets:
+      PRIVATE_NAMES:
+        description: "One name per line for check_pack's name scan (optional)"
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  build_pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This repo at the exact commit the caller pinned in its uses: line.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: ci/pack-lock
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+      - env:
+          BUILD_LOCK: ${{ inputs.build_lock }}
+        run: |
+          set -euo pipefail
+          python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"
+          python -m pip install --require-hashes -r "${BUILD_LOCK:-.si4ai-github/ci/pack-lock/build.txt}"
+          rm -rf .si4ai-github
+      - run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python -m build --no-isolation --outdir dist .
+      - name: One wheel and one sdist
+        run: |
+          set -eu
+          ls -l dist
+          test "$(find dist -maxdepth 1 -name '*.whl' | wc -l)" = 1
+          test "$(find dist -maxdepth 1 -name '*.tar.gz' | wc -l)" = 1
+          test "$(find dist -maxdepth 1 -type f | wc -l)" = 2
+          sha256sum dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  check_pack:
+    needs: build_pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Full history: the commit-message scans fail closed on a shallow clone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/dist
+      # The scanner reads the caller's tree as its root; .si4ai-github is not
+      # tracked there, so it is not scanned.
+      - env:
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+          SI4AI_PACK_DIST: ${{ inputs.dist_name }}
+          SI4AI_PACK_PACKAGES: ${{ inputs.packages }}
+          SI4AI_PACK_SRC: ${{ inputs.src }}
+          SI4AI_PACK_SDIST_EXTRA: ${{ inputs.sdist_extra }}
+          MILL_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          MILL_PRIVATE_NAMES_REQUIRED: ${{ (inputs.strict && !github.event.pull_request.head.repo.fork) && '1' || '0' }}
+          DIST: ${{ runner.temp }}/dist
+          STRICT: ${{ inputs.strict }}
+        run: |
+          set -uo pipefail
+          python .si4ai-github/tools/check_pack.py "$DIST"
+          rc=$?
+          if [ "$rc" != 0 ] && [ "$STRICT" != "true" ]; then
+            echo "::warning title=check_pack::report only (strict: false): $rc, see the findings above"
+            exit 0
+          fi
+          exit "$rc"
+
+  cli_smoke:
+    needs: build_pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ${{ inputs.smoke_lock || 'pyproject.toml' }}
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/dist
+      - name: Install the wheel in a fresh venv, outside any git tree
+        env:
+          SMOKE_LOCK: ${{ inputs.smoke_lock }}
+          INSTALL_DEPS: ${{ inputs.install_deps }}
+          DIST: ${{ runner.temp }}/dist
+          VENV: ${{ runner.temp }}/smoke-venv
+          CWD: ${{ runner.temp }}/smoke-cwd
+        run: |
+          set -euo pipefail
+          lock=""
+          if [ -n "$SMOKE_LOCK" ]; then lock="$(pwd)/$SMOKE_LOCK"; fi
+          python -m venv "$VENV"
+          mkdir -p "$CWD"
+          cd "$CWD"
+          if git rev-parse --git-dir >/dev/null 2>&1; then echo "smoke cwd is inside a git tree"; exit 1; fi
+          "$VENV/bin/python" -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"
+          whl=$(find "$DIST" -maxdepth 1 -name '*.whl')
+          if [ -n "$lock" ]; then
+            "$VENV/bin/python" -m pip install --require-hashes -r "$lock"
+            "$VENV/bin/python" -m pip install --no-deps "$whl"
+          elif [ "$INSTALL_DEPS" = "true" ]; then
+            "$VENV/bin/python" -m pip install "$whl"
+          else
+            "$VENV/bin/python" -m pip install --no-deps "$whl"
+          fi
+          "$VENV/bin/python" -m pip check
+      - name: The CLI prints the installed version
+        env:
+          DIST_NAME: ${{ inputs.dist_name }}
+          CLI: ${{ inputs.cli }}
+          VERSION_ARGS: ${{ inputs.version_args }}
+          VENV: ${{ runner.temp }}/smoke-venv
+          CWD: ${{ runner.temp }}/smoke-cwd
+        run: |
+          set -euo pipefail
+          cd "$CWD"
+          want=$("$VENV/bin/python" -c 'import importlib.metadata as m, os; print(m.version(os.environ["DIST_NAME"]))')
+          # shellcheck disable=SC2086 # VERSION_ARGS is a word list on purpose
+          got=$("$VENV/bin/$CLI" $VERSION_ARGS)
+          echo "$CLI $VERSION_ARGS: $got (installed $want)"
+          printf '%s\n' "$got" | grep -Eq "(^|[^0-9A-Za-z.])${want//./\\.}([^0-9A-Za-z.]|$)"
+      - name: Caller smoke commands
+        if: inputs.smoke_run != ''
+        env:
+          VENV: ${{ runner.temp }}/smoke-venv
+          CWD: ${{ runner.temp }}/smoke-cwd
+          SMOKE_RUN: ${{ inputs.smoke_run }}
+        run: |
+          set -euo pipefail
+          cd "$CWD"
+          export PATH="$VENV/bin:$PATH"
+          bash -euo pipefail -c "$SMOKE_RUN"

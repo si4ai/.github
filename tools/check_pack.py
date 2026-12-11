@@ -1,4 +1,6 @@
-"""Fail-closed scanner for the-mill wheel and sdist artifacts.
+"""Fail-closed scanner for si4ai wheel and sdist artifacts (the-mill by default).
+
+Another product sets the SI4AI_PACK_* profile in env; see configure().
 
 Usage:
   python tools/check_pack.py dist
@@ -524,8 +526,21 @@ def text_has_personal_name_token(
     return False
 
 
-SDIST_ROOT_RE = re.compile(r"^the_mill-[^/]+(?:/(.*))?$")
-SDIST_ROOT_FILES = frozenset(
+# Pack profile: which product's wheel and sdist this run checks. The
+# defaults are the-mill. Another product sets, in env (the shared pack.yml
+# does this from its inputs):
+#   SI4AI_PACK_DIST         normalized dist name, e.g. repo_context_optimizer
+#   SI4AI_PACK_PACKAGES     comma list of top-level import packages, e.g. rco
+#   SI4AI_PACK_SRC          repo folder that holds them ("src"), empty for flat
+#   SI4AI_PACK_SDIST_EXTRA  comma list of extra sdist root entries (files or
+#                           folders) the product ships on purpose
+PACK_DIST_ENV = "SI4AI_PACK_DIST"
+PACK_PACKAGES_ENV = "SI4AI_PACK_PACKAGES"
+PACK_SRC_ENV = "SI4AI_PACK_SRC"
+PACK_SDIST_EXTRA_ENV = "SI4AI_PACK_SDIST_EXTRA"
+_MILL_DIST = "the_mill"
+
+SDIST_ROOT_FILES_BASE = frozenset(
     {
         "LICENSE",
         "README.md",
@@ -533,9 +548,59 @@ SDIST_ROOT_FILES = frozenset(
         "PKG-INFO",
         "setup.cfg",
         "MANIFEST.in",
-        "build_backend/mill_build.py",
     }
 )
+
+
+def _csv(raw: str) -> tuple[str, ...]:
+    return tuple(x.strip().strip("/") for x in raw.split(",") if x.strip().strip("/"))
+
+
+def configure(
+    dist: str | None = None,
+    packages: tuple[str, ...] | None = None,
+    src: str | None = None,
+    sdist_extra: tuple[str, ...] | None = None,
+) -> None:
+    """Set the pack profile; None reads the SI4AI_PACK_* env (the-mill defaults)."""
+    global PACK_DIST, PACK_PACKAGES, PACK_SRC, PACK_SDIST_EXTRA, IS_MILL
+    global SDIST_ROOT_RE, SDIST_ROOT_FILES, _WHEEL_DATA_RE, _WHEEL_DISTINFO_RE, _SDIST_EGGINFO_RE
+    if dist is None:
+        dist = os.environ.get(PACK_DIST_ENV, "").strip()
+    PACK_DIST = re.sub(r"[-_.]+", "_", dist or _MILL_DIST).lower()
+    IS_MILL = PACK_DIST == _MILL_DIST
+    if packages is None:
+        packages = _csv(os.environ.get(PACK_PACKAGES_ENV, ""))
+    PACK_PACKAGES = tuple(packages) or (("agent_coord",) if IS_MILL else (PACK_DIST,))
+    if src is None:
+        src = os.environ.get(PACK_SRC_ENV, "")
+    PACK_SRC = src.strip().strip("/")
+    if sdist_extra is None:
+        sdist_extra = _csv(os.environ.get(PACK_SDIST_EXTRA_ENV, ""))
+    PACK_SDIST_EXTRA = tuple(sdist_extra)
+    d = re.escape(PACK_DIST)
+    share = re.escape(PACK_DIST.replace("_", "-"))
+    SDIST_ROOT_RE = re.compile(rf"^{d}-[^/]+(?:/(.*))?$")
+    SDIST_ROOT_FILES = SDIST_ROOT_FILES_BASE | (
+        {"build_backend/mill_build.py"} if IS_MILL else set()
+    )
+    # Wheel data-files land under <dist>-*.data/data/share/<project>/<repo path>.
+    _WHEEL_DATA_RE = re.compile(rf"^{d}-[^/]+\.data/data/share/{share}/(.*)$")
+    _WHEEL_DISTINFO_RE = re.compile(rf"^{d}-[^/]+\.dist-info(/|$)")
+    _SDIST_EGGINFO_RE = re.compile(rf"^(?:{re.escape(PACK_SRC)}/)?{d}\.egg-info(/|$)" if PACK_SRC else rf"^{d}\.egg-info(/|$)")
+
+
+def _pkg_repo_prefixes() -> tuple[str, ...]:
+    """Repo (and sdist) paths of the packages: src/<pkg> or <pkg>."""
+    return tuple(f"{PACK_SRC}/{p}" if PACK_SRC else p for p in PACK_PACKAGES)
+
+
+def _under_any(n: str, roots: tuple[str, ...]) -> bool:
+    return any(n == r or n.startswith(r + "/") for r in roots)
+
+
+def _under_extra(n: str) -> bool:
+    return _under_any(n, PACK_SDIST_EXTRA)
 
 
 def _is_bak(name: str) -> bool:
@@ -845,10 +910,7 @@ _GIT_REGULAR_MODES = frozenset({"100644", "100755"})
 # Exact bytes setuptools writes into the sdist root setup.cfg for a
 # pyproject-only build. Anything else at that path is an untracked sneak (#757).
 _GENERATED_SETUP_CFG = b"[egg_info]\ntag_build = \ntag_date = 0\n\n"
-# Wheel data-files land under the_mill-*.data/data/share/the-mill/<repo path>.
-_WHEEL_DATA_RE = re.compile(r"^the_mill-[^/]+\.data/data/share/the-mill/(.*)$")
-_WHEEL_DISTINFO_RE = re.compile(r"^the_mill-[^/]+\.dist-info(/|$)")
-_SDIST_EGGINFO_RE = re.compile(r"^the_mill\.egg-info(/|$)")
+configure()
 
 
 def git_index_modes(root: Path | None = None) -> dict[str, str]:
@@ -878,17 +940,17 @@ def git_index_modes(root: Path | None = None) -> dict[str, str]:
 def _packaged_path(rel: str) -> bool:
     """Paths that can ship in the wheel or sdist."""
     n = rel.replace("\\", "/")
-    if n.startswith("agent_coord/") or n == "agent_coord":
+    if _under_any(n, _pkg_repo_prefixes()):
         return True
     if n.startswith("docs/") or n == "docs":
         return True
     if n.startswith("tests/") or n == "tests":
         return True
-    if n.startswith("build_backend/") or n == "build_backend":
+    if IS_MILL and (n.startswith("build_backend/") or n == "build_backend"):
         return True
     if n in SDIST_ROOT_FILES or n == "README.md" or n == "LICENSE":
         return True
-    return False
+    return _under_extra(n)
 
 
 def scan_git_symlinks(modes: dict[str, str] | None = None) -> list[str]:
@@ -908,8 +970,8 @@ def pack_member_repo_path(member: str, kind: str) -> str | None:
     if kind == "wheel":
         if _WHEEL_DISTINFO_RE.match(n):
             return None
-        if n.startswith("agent_coord/") or n == "agent_coord":
-            return n
+        if _under_any(n, PACK_PACKAGES):
+            return f"{PACK_SRC}/{n}" if PACK_SRC else n
         m = _WHEEL_DATA_RE.match(n)
         if m:
             return m.group(1) or None
@@ -919,8 +981,8 @@ def pack_member_repo_path(member: str, kind: str) -> str | None:
         return None
     rest = m.group(1)
     if rest is None or rest == "":
-        return None  # the top-level the_mill-VER/ directory entry
-    if _SDIST_EGGINFO_RE.match(rest) or rest == "the_mill.egg-info":
+        return None  # the top-level <dist>-VER/ directory entry
+    if _SDIST_EGGINFO_RE.match(rest):
         return None
     if rest == "PKG-INFO":
         return None  # generated at the sdist root by setuptools
@@ -1503,15 +1565,27 @@ def head_message_main() -> int:
     return 0
 
 
-def _under_agent_coord(member: str, kind: str) -> bool:
+def _package_of(member: str, kind: str) -> str | None:
+    """The package folder (as named in messages) a pack member sits under."""
     n = member.replace("\\", "/")
-    if kind == "wheel":
-        return n.startswith("agent_coord/")
-    m = SDIST_ROOT_RE.match(n)
-    if not m:
-        return False
-    rest = m.group(1) or ""
-    return rest.startswith("agent_coord/")
+    if kind != "wheel":
+        m = SDIST_ROOT_RE.match(n)
+        if not m:
+            return None
+        n = m.group(1) or ""
+        if PACK_SRC:
+            if not n.startswith(PACK_SRC + "/"):
+                return None
+            n = n[len(PACK_SRC) + 1:]
+    for p in PACK_PACKAGES:
+        if n.startswith(p + "/"):
+            return p
+    return None
+
+
+def _under_agent_coord(member: str, kind: str) -> bool:
+    """Under one of the profile's packages (agent_coord/ for the-mill)."""
+    return _package_of(member, kind) is not None
 
 
 def _under_tests(member: str, kind: str) -> bool:
@@ -1528,11 +1602,12 @@ def _under_tests(member: str, kind: str) -> bool:
 def _allowlisted(member: str, kind: str) -> bool:
     n = member.replace("\\", "/").rstrip("/")
     if kind == "wheel":
-        if n.startswith("agent_coord/") or n == "agent_coord":
+        if _under_any(n, PACK_PACKAGES):
             return True
-        if re.match(r"^the_mill-[^/]+\.dist-info(/|$)", n):
+        if _WHEEL_DISTINFO_RE.match(n):
             return True
-        if re.match(r"^the_mill-[^/]+\.data/data/share/the-mill(/|$)", n):
+        share = re.escape(PACK_DIST.replace("_", "-"))
+        if re.match(rf"^{re.escape(PACK_DIST)}-[^/]+\.data/data/share/{share}(/|$)", n):
             return True
         return False
 
@@ -1542,15 +1617,19 @@ def _allowlisted(member: str, kind: str) -> bool:
     rest = m.group(1)
     if rest is None or rest == "":
         return True
-    if rest in SDIST_ROOT_FILES or rest == "build_backend":
+    if rest in SDIST_ROOT_FILES or (IS_MILL and rest == "build_backend"):
         return True
-    if rest.startswith("agent_coord/") or rest == "agent_coord":
+    if _under_any(rest, _pkg_repo_prefixes()):
+        return True
+    if PACK_SRC and rest == PACK_SRC:
+        return True
+    if _under_extra(rest):
         return True
     if rest.startswith("tests/") or rest == "tests":
         return True
     if rest.startswith("docs/") or rest == "docs":
         return True
-    if rest.startswith("the_mill.egg-info/") or rest == "the_mill.egg-info":
+    if _SDIST_EGGINFO_RE.match(rest):
         return True
     return False
 
@@ -1612,8 +1691,9 @@ def scan_artifact(
             continue
 
         lower = norm.casefold()
-        if _under_agent_coord(norm, kind) and lower.endswith(BINARY_SUFFIXES):
-            fails.append(f"surprise binary under agent_coord/: {display}")
+        pkg = _package_of(norm, kind)
+        if pkg is not None and lower.endswith(BINARY_SUFFIXES):
+            fails.append(f"surprise binary under {pkg}/: {display}")
 
         try:
             text = data.decode("utf-8", errors="ignore")
@@ -1640,8 +1720,8 @@ def scan_artifact(
 
 
         if re.search(r"Sudoku", text, re.IGNORECASE):
-            if _under_agent_coord(norm, kind):
-                fails.append(f"Sudoku leftover under agent_coord/: {display}")
+            if pkg is not None:
+                fails.append(f"Sudoku leftover under {pkg}/: {display}")
             elif _under_tests(norm, kind):
                 notes.append(f"leftover (tests, not fail): Sudoku in {display}")
 

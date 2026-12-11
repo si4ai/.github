@@ -321,3 +321,23 @@ class ReuseJudge(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TAG_CFG = {"always": ["a"], "into_main": ["win"], "tag": ["full"]}
+
+
+class ReleaseTag(unittest.TestCase):
+    """tag: planned only on a push of a v* tag, so release.yml reruns the full suites."""
+
+    def plan(self, **env):
+        return gp.plan({}, env, TAG_CFG)
+
+    def test_a_v_tag_push_plans_it(self) -> None:
+        self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/tags/v0.8.22"), ["a", "full"])
+        self.assertEqual(self.plan(EVENT_NAME="push", PUSH_REF="refs/tags/v1.0.0"), ["a", "full"])
+
+    def test_branch_pushes_other_tags_and_other_events_do_not(self) -> None:
+        self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/heads/main"), ["a", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/tags/nightly"), ["a"])
+        self.assertEqual(self.plan(EVENT_NAME="pull_request", GITHUB_REF="refs/tags/v1.0.0"), ["a"])
+        self.assertEqual(self.plan(EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/tags/v1.0.0"), ["a"])

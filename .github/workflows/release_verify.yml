@@ -1,0 +1,127 @@
+# Shared release verify, called from each product's release.yml after it has
+# rerun its own ci.yml (with pack.yml) at the tag. Ported from the-mill's
+# release.yml verify job. It refuses unless:
+#   - a v* tag is an ancestor of origin/main (a tag off main must not publish)
+#   - dist/ is exactly <dist>-<tag version> wheel + sdist, and the wheel
+#     METADATA Version is the tag version
+#   - tools/check_pack.py passes on that dist (strict input as in pack.yml)
+# The publish job (trusted publishing, pypa/gh-action-pypi-publish) stays in
+# the product's release.yml: the PyPI publisher is bound to that file name
+# and its environment. Never twine upload.
+name: release_verify
+
+on:
+  workflow_call:
+    inputs:
+      dist_name:
+        type: string
+        required: true
+      packages:
+        type: string
+        required: false
+        default: ""
+      src:
+        type: string
+        required: false
+        default: ""
+      sdist_extra:
+        type: string
+        required: false
+        default: ""
+      python_version:
+        type: string
+        required: false
+        default: "3.12"
+      strict:
+        type: boolean
+        required: false
+        default: true
+      artifact:
+        type: string
+        required: false
+        default: "dist"
+    secrets:
+      PRIVATE_NAMES:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/dist
+      - name: Tagged commit is on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$TAG_SHA" origin/main
+      - name: Tag matches the built version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          DIST_NAME: ${{ inputs.dist_name }}
+          DIST: ${{ runner.temp }}/dist
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import os, re, sys, zipfile
+          from email.parser import Parser
+          from pathlib import Path
+          want = os.environ["REF_NAME"].removeprefix("v")
+          norm = re.sub(r"[-_.]+", "_", os.environ["DIST_NAME"]).lower()
+          dist = Path(os.environ["DIST"])
+          files = sorted(p.name for p in dist.iterdir() if p.is_file())
+          expect = sorted([f"{norm}-{want}-py3-none-any.whl", f"{norm}-{want}.tar.gz"])
+          if files != expect:
+              sys.exit(f"dist has {files}, expected exactly {expect}")
+          with zipfile.ZipFile(dist / next(x for x in expect if x.endswith(".whl"))) as zf:
+              meta = next(n for n in zf.namelist() if n.endswith(".dist-info/METADATA"))
+              got = Parser().parsestr(zf.read(meta).decode())["Version"]
+          if got != want:
+              sys.exit(f"wheel METADATA Version {got} != tag {want}")
+          print(f"tag v{want} matches {expect}")
+          PY
+      - env:
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+          SI4AI_PACK_DIST: ${{ inputs.dist_name }}
+          SI4AI_PACK_PACKAGES: ${{ inputs.packages }}
+          SI4AI_PACK_SRC: ${{ inputs.src }}
+          SI4AI_PACK_SDIST_EXTRA: ${{ inputs.sdist_extra }}
+          MILL_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          MILL_PRIVATE_NAMES_REQUIRED: ${{ inputs.strict && '1' || '0' }}
+          DIST: ${{ runner.temp }}/dist
+          STRICT: ${{ inputs.strict }}
+        run: |
+          set -uo pipefail
+          python .si4ai-github/tools/check_pack.py "$DIST"
+          rc=$?
+          if [ "$rc" != 0 ] && [ "$STRICT" != "true" ]; then
+            echo "::warning title=check_pack::report only (strict: false): $rc, see the findings above"
+            exit 0
+          fi
+          exit "$rc"
