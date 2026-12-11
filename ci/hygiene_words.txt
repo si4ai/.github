@@ -80,6 +80,7 @@ capability
 card
 cards
 cargo
+carry
 case
 change
 changed
@@ -88,6 +89,7 @@ changes
 check
 checked
 cherry
+choose
 claim
 claims
 clamp
@@ -95,6 +97,7 @@ class
 claude
 clean
 cleanup
+cli
 client
 clip
 clone
@@ -104,6 +107,7 @@ cls
 code
 codex
 cold
+collapse
 color
 column
 columns
@@ -112,6 +116,7 @@ commands
 commit
 commits
 compare
+composite
 compresses
 config
 conflict
@@ -142,6 +147,7 @@ debian
 debug
 decade
 december
+decision
 declare
 decorator
 default
@@ -155,6 +161,7 @@ derived
 design
 desk
 desks
+detail
 deterministic
 devin
 diff
@@ -196,11 +203,14 @@ everything
 evidence
 example
 exception
+excluded
 exit
 expect
 expensive
 export
+extra
 fail
+fake
 false
 february
 feedback
@@ -212,6 +222,7 @@ files
 find
 finding
 findings
+fingerprint
 first
 fix
 fixture
@@ -219,6 +230,7 @@ fixtures
 flag
 floor
 focus
+folding
 follow
 for
 force
@@ -232,8 +244,10 @@ frozen
 full
 function
 functions
+gap
 garden
 gardener
+gates
 gemini
 get
 git
@@ -241,6 +255,7 @@ github
 gitlab
 given
 glance
+glob
 globex
 go
 graph
@@ -284,6 +299,7 @@ jira
 job
 join
 json
+judge
 july
 june
 just
@@ -356,7 +372,9 @@ names
 need
 needs
 neither
+never
 new
+newest
 next
 node
 non
@@ -374,6 +392,7 @@ objects
 october
 off
 office
+offline
 offsets
 offsite
 ohio
@@ -394,11 +413,13 @@ output
 over
 overall
 own
+owner
 owns
 pack
 package
 page
 pair
+pairs
 pane
 panel
 paragraph
@@ -415,6 +436,7 @@ pending
 per
 performance
 performant
+permissions
 personal
 phase
 pin
@@ -423,19 +445,23 @@ pinned
 pipfile
 pkg
 placeholder
+plain
 plan
 plans
+planted
 playwright
 poll
 popen
 port
 power
+pre
 print
 println
 private
 proactor
 producer
 products
+program
 project
 projects
 promise
@@ -479,11 +505,13 @@ requests
 require
 required
 reset
+resource
 result
 results
 retag
 return
 returns
+reused
 review
 rewrite
 rfc
@@ -517,6 +545,7 @@ see
 select
 selection
 self
+selftest
 send
 senior
 september
@@ -531,6 +560,7 @@ several
 sha
 shared
 shell
+shim
 ship
 shipper
 show
@@ -544,9 +574,11 @@ slack
 small
 some
 something
+space
 speech
 spell
 sql
+stacked
 staleness
 start
 state
@@ -564,6 +596,7 @@ such
 summary
 sunday
 swagger
+switch
 sym
 sync
 table
@@ -616,6 +649,7 @@ twice
 type
 typed
 typical
+ubuntu
 uncovered
 under
 unit
@@ -624,6 +658,7 @@ unreleased
 until
 update
 updates
+usage
 use
 used
 user

@@ -9,8 +9,10 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | --- | --- |
 | `.github/workflows/pr_text.yml` | Reusable PR and issue text scan (title, body, comments on post and edit; daily sweep). Fails on a hit. |
 | `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and the PR title and body. Report only unless `strict: true`. |
+| `.github/workflows/validator_carry.yml` | Reusable check `validator_carry`: carries the Validator App's Pass to a commit with the same tree on the same pull request. See `docs/validator-carry.md`. |
 | `.github/workflows/release_queue.yml` | Reusable per-release merge-queue ruleset: creates `merge queue release/X` when a release branch is created, deletes it after the release folds into main. Needs a GitHub App token (see `docs/release-queue.md`). |
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
+| `.github/actions/reuse-pass`, `.github/actions/reuse-key` | Composite actions: skip a test job only when an identical run already passed (`tools/reuse_pass.py`). See `docs/reuse-pass.md`. |
 | `tools/` | The scripts the workflows run. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
 | `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
@@ -21,6 +23,53 @@ copy at the pin (the-mill card 1336, PR #535 onto `release/0.8.19`). The other s
 Fix one of those upstream first, then copy it here.
 
 `tools/docs_only.py` matches the-mill `release/0.8.19` (`5112bf7c`).
+
+`tools/gate_plan.py` is the single-workflow gate (repo-context-optimizer
+card 1485): `plan` in a caller's select job, `judge` in its `ci_gate` job.
+It lives only here. A caller checks this repo out at its pin and keeps
+only its job lists in `ci/gate.toml`; the key list is in the script's
+docstring. `tools/queue_batch.py` (card 1477) chooses which armed pull
+requests enter a merge queue together; run it from a clone of the caller.
+Both are moved from repo-context-optimizer, with the-mill's identical
+`queue_batch.py`; their tests are in `tests/`.
+
+## Range scripts through one action
+
+`actions/range-scan` is a composite action that runs a script from this
+repo's `tools/` over the commit range of the event (pull request: merge
+base to head; merge queue: base to head; push: before to sha). The caller's
+job keeps its own id, so a required check name does not change; the caller
+checks its repo out with `fetch-depth: 0` first:
+
+```yaml
+      - uses: si4ai/.github/actions/range-scan@<40-hex sha>
+        with:
+          script: check_role_trailer.py
+          # args: --strict   # fail on a finding; default is report only
+```
+
+`tools/check_role_trailer.py` (moved from repo-context-optimizer) reports
+commits with no known `Role:` trailer; the roles come from `roles` in the
+caller's `ci/hygiene.toml`. A bot-authored commit may omit the trailer.
+
+## Git hooks from one copy
+
+`templates/githooks/hook` is the one pre-commit and commit-msg shim. A
+repo copies it unchanged to `.githooks/pre-commit` and
+`.githooks/commit-msg` and sets `git config core.hooksPath .githooks` once.
+It reads the sha from the repo's own `uses: si4ai/.github/...@<sha>` lines
+(they must agree), fetches this repo at that sha into
+`.git/si4ai-shared/<sha>` the first time, and runs `tools/hook.py`. The
+cache is inside `.git`, so nothing is tracked or ignored. Offline with no
+cache it fails closed; `git commit --no-verify` is the bypass and CI still
+runs every rule. A pin bump needs no hook change.
+
+Which scanner a repo's hook runs is one line in its `ci/hygiene.toml`:
+`hook_scanner = "hygiene"` (default; `check_hygiene.py --staged --strict`)
+or `"pack"` (`precommit_hygiene.py`, the check_pack rules, with a
+commit-msg scan). `SI4AI_CHECK_ROOT` names the repo for check_pack and
+precommit_hygiene when they run from a cache and not from a `tools/`
+folder inside the repo; the hook sets it.
 `tools/check_pack.py` is that copy plus `command`, `json`,
 `newtonsoft`, the rco product, language, and role desk words, and every rco language name (shipped and upcoming)
 (the human's call: product and command names pass mid-line), until the
@@ -102,12 +151,20 @@ What each check reads from the caller:
   plus every lower-case word in the caller's tree, as in the-mill.
 - hygiene: the caller's optional `ci/hygiene.toml` (roles, words_file,
   words) and that words file only. The shared `tools/common_allow.txt`
-  list is not applied to file scans.
+  list is not applied to file scans. Optional keys `exclude`,
+  `marks_allowed`, `deny_list`, `selftest_fixture` and `addresses` support a
+  whole-tree scan (`--tree`), typographic marks under a prefix, an
+  optional deny-list file, exact product-version or test addresses, and `--selftest` against a planted fixture
+  that lives in the caller (default `tools/testdata/hygiene_plant.txt`).
+  With `--tree --base`, commit messages in the range are scanned too,
+  matching md2xarticle's current job. This repo's own hygiene job stays
+  a range report; no required check changes.
 
 A Title-case word that the caller never uses in lower case reads as a
-name. Keep a `tools/hygiene_words.txt` in the repo (start from
-repo-context-optimizer's) and make sure it lists the template headings:
-brief, claims, evidence, done, check, risks, changelog.
+name. Keep a words file in the repo (the path is `words_file` in
+`ci/hygiene.toml`, often `ci/hygiene_words.txt`; start from
+repo-context-optimizer's list) and make sure it lists the template
+headings: brief, claims, evidence, done, check, risks, changelog.
 
 ## Required checks and the merge queue
 
