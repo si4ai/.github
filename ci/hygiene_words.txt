@@ -29,6 +29,7 @@ any
 apache
 api
 app
+append
 apply
 approach
 april
@@ -49,6 +50,7 @@ barrier
 base
 bearer
 before
+behavior
 below
 between
 body
@@ -348,6 +350,7 @@ march
 mark
 markdown
 marketo
+match
 maximum
 may
 measure
@@ -439,6 +442,7 @@ performant
 permissions
 personal
 phase
+picks
 pin
 ping
 pinned
@@ -537,6 +541,7 @@ saturday
 say
 scalable
 scan
+schema
 score
 script
 scripted
@@ -652,6 +657,7 @@ typical
 ubuntu
 uncovered
 under
+union
 unit
 unplanned
 unreleased
