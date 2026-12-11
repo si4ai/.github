@@ -150,6 +150,7 @@ derived
 design
 desk
 desks
+detail
 deterministic
 devin
 diff
@@ -211,6 +212,7 @@ fixtures
 flag
 floor
 focus
+folding
 follow
 for
 force
@@ -366,6 +368,7 @@ objects
 october
 off
 office
+offline
 offsets
 offsite
 ohio
@@ -416,6 +419,7 @@ pinned
 pipfile
 pkg
 placeholder
+plain
 plan
 plans
 playwright
@@ -423,6 +427,7 @@ poll
 popen
 port
 power
+pre
 print
 println
 private
@@ -521,6 +526,7 @@ several
 sha
 shared
 shell
+shim
 ship
 shipper
 show
