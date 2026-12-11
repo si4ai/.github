@@ -15,6 +15,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | `tools/` | The scripts the workflows run. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
 | `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
+| `docs/ci-setup.md` | How CI is wired: the path map and job-level skips, selected tests, Windows on merges into main, pins, rulesets and the merge queue, and the gate under trial. |
 
 `tools/check_pr_text.py` and `tools/check_validator_pass.py` live only
 here: the-mill calls these workflows and runs its tests against this
