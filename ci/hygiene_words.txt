@@ -188,6 +188,7 @@ every
 evidence
 example
 exception
+excluded
 exit
 expect
 expensive
@@ -390,6 +391,7 @@ output
 over
 overall
 own
+owner
 owns
 pack
 package
@@ -423,6 +425,7 @@ placeholder
 plain
 plan
 plans
+planted
 playwright
 poll
 popen
@@ -435,6 +438,7 @@ private
 proactor
 producer
 products
+program
 project
 projects
 promise
@@ -514,6 +518,7 @@ see
 select
 selection
 self
+selftest
 send
 senior
 september
@@ -614,6 +619,7 @@ twice
 type
 typed
 typical
+ubuntu
 uncovered
 under
 unit
@@ -622,6 +628,7 @@ unreleased
 until
 update
 updates
+usage
 use
 used
 user
