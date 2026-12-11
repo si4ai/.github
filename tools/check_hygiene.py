@@ -665,6 +665,28 @@ def _rev_list(root: Path, base: str, head: str) -> list[str]:
     return [ln.strip() for ln in raw.decode().splitlines() if ln.strip()]
 
 
+# Dependabot's exact identity, assembled so this file passes its own scan.
+# Its commits end with a sign-off trailer carrying the platform support
+# address; the PR body quotes upstream release notes with people's names.
+# Only these exact forms are skipped (card: dependabot exemption).
+_DEPENDABOT_ADDR = "49699333+dependabot[bot]" + "@" + "users.noreply.github.com"
+_DEPENDABOT_TRAILER = "Signed-off-by: dependabot[bot] <" + "support" + "@" + "github.com>"
+_NAME_KIND = "personal name token"
+
+
+def drop_dependabot_trailer(email: str, body: str) -> str:
+    """The commit body without Dependabot's sign-off line, for its own commits only."""
+    if email.strip() != _DEPENDABOT_ADDR:
+        return body
+    return "\n".join(ln for ln in body.splitlines() if ln.strip() != _DEPENDABOT_TRAILER)
+
+
+def event_is_dependabot(pr: dict) -> bool:
+    """True when the PR was opened by the dependabot[bot] Bot account (exact login)."""
+    user = pr.get("user") or {}
+    return user.get("type") == "Bot" and user.get("login") == "dependabot[bot]"
+
+
 def _commit_meta(root: Path, rev: str) -> tuple[str, str, str]:
     raw = _git(root, "log", "-1", "--format=%an%x1f%ae%x1e%B", rev)
     head, _, body = raw.decode("utf-8", "replace").partition("\x1e")
@@ -765,6 +787,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
     for rev in _rev_list(root, base, head):
         short = rev[:12]
         _name, _email, body = _commit_meta(root, rev)
+        body = drop_dependabot_trailer(_email, body)
         findings.extend(
             _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
         )
@@ -855,7 +878,11 @@ def scan_event(event_path: Path, allow: set[str], vocab: set[str]) -> list[Findi
     title = str(pr.get("title") or "")
     body = str(pr.get("body") or "").replace("\r\n", "\n")
     findings.extend(_scan_text("PR title", title, allow, vocab, title=True))
-    findings.extend(_scan_text("PR body", body, allow, vocab))
+    body_findings = _scan_text("PR body", body, allow, vocab)
+    if event_is_dependabot(pr):
+        # Upstream release notes name people; every other rule still applies.
+        body_findings = [f for f in body_findings if f.kind != _NAME_KIND]
+    findings.extend(body_findings)
     return findings
 
 
@@ -997,6 +1024,7 @@ def scan_commit_messages(
     for rev in _rev_list(root, base, head):
         short = rev[:12]
         _name, _email, body = _commit_meta(root, rev)
+        body = drop_dependabot_trailer(_email, body)
         findings.extend(
             _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
         )

@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: false
+      rco_reports:
+        description: "Also run the contract-notice and diff/affected-test reports with the rco in the caller's own tree (src/), for the repo that develops rco"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -88,3 +93,59 @@ jobs:
             strict_args=(--strict)
           fi
           python3 .si4ai-github/tools/check_hygiene.py --root . --base "$base" --head "$head" "${event_args[@]}" "${strict_args[@]}"
+
+  # Callers must grant pull-requests: read to the call (a called job may not
+  # ask for more than its caller grants, even when this job is skipped).
+  # Hints for the repo that builds rco: the rco under test (the caller's
+  # src/), never a published wheel. Never blocks on findings; a usage error
+  # or crash (exit 2 or more) fails the job. The notice is skipped in the
+  # merge queue, the contract diff and affected tests run on pull requests only.
+  rco_reports:
+    if: inputs.rco_reports
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: List other open PR heads and write the notice
+        if: github.event_name != 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+          PUSH_REF_NAME: ${{ github.ref_name }}
+        run: PYTHONPATH=src python -m rco.notice_report
+      - name: Contract diff and affected tests
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -u
+          base=$(git merge-base "$PR_BASE" "$PR_HEAD")
+          worst=0
+          run() {
+            out=$1
+            shift
+            code=0
+            PYTHONPATH=src python -m rco "$@" > "$out" || code=$?
+            cat "$out"
+            cat "$out" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$code" -ge 2 ]; then worst=$code; fi
+          }
+          run diff.md diff "$base" "$PR_HEAD" --format markdown
+          run affected.md tests "$base" "$PR_HEAD" --format markdown
+          exit "$worst"
