@@ -1,0 +1,108 @@
+{
+  "bypass_actors": [
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "pull_request"
+    }
+  ],
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "~DEFAULT_BRANCH"
+      ]
+    }
+  },
+  "enforcement": "active",
+  "id": 25370341,
+  "name": "main",
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "parameters": {
+        "allowed_merge_methods": [
+          "squash",
+          "merge"
+        ],
+        "dismiss_stale_reviews_on_push": true,
+        "dismissal_restriction": {
+          "allowed_actors": [],
+          "enabled": false
+        },
+        "require_code_owner_review": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "require_last_push_approval": false,
+        "required_approving_review_count": 0,
+        "required_review_thread_resolution": false,
+        "required_reviewers": []
+      },
+      "type": "pull_request"
+    },
+    {
+      "parameters": {
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "build_pack",
+            "integration_id": 15368
+          },
+          {
+            "context": "check_pack",
+            "integration_id": 15368
+          },
+          {
+            "context": "mill_cli_smoke",
+            "integration_id": 15368
+          },
+          {
+            "context": "pytest_no_sql",
+            "integration_id": 15368
+          },
+          {
+            "context": "pytest_sql",
+            "integration_id": 15368
+          },
+          {
+            "context": "analyze / analyze (python)",
+            "integration_id": 15368
+          },
+          {
+            "context": "analyze / analyze (actions)",
+            "integration_id": 15368
+          },
+          {
+            "context": "validator",
+            "integration_id": 5431726
+          },
+          {
+            "context": "pytest_windows",
+            "integration_id": 15368
+          }
+        ],
+        "strict_required_status_checks_policy": true
+      },
+      "type": "required_status_checks"
+    },
+    {
+      "parameters": {
+        "check_response_timeout_minutes": 60,
+        "grouping_strategy": "ALLGREEN",
+        "max_entries_to_build": 2,
+        "max_entries_to_merge": 4,
+        "merge_method": "MERGE",
+        "min_entries_to_merge": 1,
+        "min_entries_to_merge_wait_minutes": 1
+      },
+      "type": "merge_queue"
+    }
+  ],
+  "source": "si4ai/the-mill",
+  "source_type": "Repository",
+  "target": "branch"
+}

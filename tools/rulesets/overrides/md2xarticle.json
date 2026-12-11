@@ -1,0 +1,15 @@
+{
+  "main": {
+    "why": "Main requires ci_gate only: the Validator role on md2xarticle is held by another desk, so the si4ai validator check is not required there (owner, 2026-12-04). The Validator Pass is still enforced inside ci_gate (validator_pass in ci/gate.toml into_main).",
+    "rules": {
+      "required_status_checks": {
+        "required_status_checks": [
+          {
+            "context": "ci_gate",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,77 @@
+# Shared repo rulesets, called by si4ai public repos (and by this repo's own
+# rulesets_sync_self.yml, which can reach all of them).
+#
+# The release, main and tag rulesets live in tools/rulesets/ here, with one
+# override file per repo for what truly differs. tools/rulesets_sync.py
+# compares each repo's live rulesets with that and prints the change plan.
+# With apply it makes the changes through the rulesets API: create or update,
+# never delete, and a second run finds nothing to do.
+#
+# Editing rulesets needs repository Administration write, which the built-in
+# workflow token cannot have. The job mints a short-lived installation token
+# from a GitHub App, the same one release_queue.yml uses (see
+# docs/rulesets-sync.md). The caller passes two secrets:
+#   RELEASE_RULESET_CLIENT_ID    the app's client ID
+#   RELEASE_RULESET_APP_KEY      the app's private key (PEM)
+#
+# Dry run is the default. apply is refused unless the caller ran on main.
+name: rulesets_sync
+
+on:
+  workflow_call:
+    inputs:
+      repos:
+        description: "Comma-separated repo names under the caller's owner; empty means the calling repo"
+        type: string
+        required: false
+        default: ""
+      apply:
+        description: "Make the changes instead of printing the plan"
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      RELEASE_RULESET_CLIENT_ID:
+        required: true
+      RELEASE_RULESET_APP_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rulesets_sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Apply only from main
+        if: inputs.apply && github.ref != 'refs/heads/main'
+        run: |
+          echo "apply is refused outside main (ref: ${GITHUB_REF})"
+          exit 1
+      # This repo at the exact commit the caller pinned in its uses: line.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_RULESET_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_RULESET_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.repos }}
+          permission-administration: write
+      - env:
+          GITHUB_TOKEN: ${{ steps.token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPOS: ${{ inputs.repos }}
+          MODE: ${{ inputs.apply && 'apply' || 'plan' }}
+        run: |
+          repos="${REPOS:-${GITHUB_REPOSITORY#*/}}"
+          python3 .si4ai-github/tools/rulesets_sync.py "$MODE" --owner "$OWNER" --repos "$repos"

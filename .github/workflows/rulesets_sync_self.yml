@@ -1,0 +1,37 @@
+# Run the shared rulesets sync from this repo, for the repos it manages.
+# Manual only. The default is the dry run: it prints the change plan and
+# writes nothing. Set apply to make the changes (from main only).
+name: rulesets_sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Comma-separated repo names"
+        type: string
+        required: false
+        default: "the-mill,repo-context-optimizer,md2xarticle"
+      apply:
+        description: "Make the changes instead of printing the plan"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rulesets-sync
+  cancel-in-progress: false
+
+jobs:
+  rulesets_sync:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rulesets_sync.yml
+    with:
+      repos: ${{ inputs.repos }}
+      apply: ${{ inputs.apply }}
+    secrets:
+      RELEASE_RULESET_CLIENT_ID: ${{ secrets.RELEASE_RULESET_CLIENT_ID }}
+      RELEASE_RULESET_APP_KEY: ${{ secrets.RELEASE_RULESET_APP_KEY }}
