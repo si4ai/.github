@@ -6,8 +6,13 @@ workflow (card 1336). It trusts one creator: the si4ai-validator app
 (`si4ai-validator[bot]`, type Bot). A `validator` status from anyone else
 counts as neither pass nor fail.
 
-- merge_group: passes only when every PR in the queue entry has a
-  `validator` success on its head sha. No PR found fails closed.
+- merge_group: passes only when the PR named by the queue branch's
+  pr-N, the PR being merged, has a `validator` success on its head sha.
+  No pr-N in the queue branch fails closed. The "(#N)" squash subjects
+  in the entry are PRs already merged, such as card PRs merged onto a
+  release branch before its fold into main; card PRs onto a release
+  branch need no Validator review, so they are reported and never fail
+  the check (card 1567).
 - pull_request: reports WAITING or REPORT and passes, so a PR can wait
   for its verdict without a red check.
 

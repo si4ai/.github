@@ -6,10 +6,13 @@
 Reads the event JSON at GITHUB_EVENT_PATH, the repo from GITHUB_REPOSITORY
 and a read-only GITHUB_TOKEN (statuses and pull requests read).
 
-merge_group: finds every PR in the queue entry (the pr-N in the queue
-branch name and the "(#N)" squash subjects between the base and the queued
-head) and requires the latest `validator` commit status on each PR's head
-sha to be success. Anything else, or no PR found, fails.
+merge_group: the PR being merged is the pr-N in the queue branch name.
+It requires the latest `validator` commit status on that PR's head sha to
+be success. Anything else, or no pr-N in the queue branch, fails. The
+"(#N)" squash subjects between the base and the queued head are other
+PRs already merged, such as card PRs merged onto a release branch before
+its fold; card PRs onto a release branch need no Validator review, so
+those are reported and never fail the check (card 1567).
 
 Only statuses the Validator GitHub App posted count (#811, F111): creator
 login exactly VALIDATOR_LOGIN and creator type exactly VALIDATOR_TYPE
@@ -58,13 +61,18 @@ def http_fetch(path: str) -> object:
         return json.load(r)
 
 
-def queue_prs(event: dict, repo: str, fetch: Fetch) -> list[int]:
-    """PR numbers in a merge_group entry, ascending."""
+def queue_pr(event: dict) -> int | None:
+    """The PR being merged: the pr-N in the merge_group queue branch name."""
+    mg = event.get("merge_group") or {}
+    m = QUEUE_REF_RE.match(str(mg.get("head_ref", "")))
+    return int(m.group(1)) if m else None
+
+
+def subject_prs(event: dict, repo: str, fetch: Fetch) -> list[int]:
+    """PR numbers of the "(#N)" squash subjects between base and queued head,
+    ascending. Report-only: these PRs are already merged."""
     mg = event.get("merge_group") or {}
     nums: set[int] = set()
-    m = QUEUE_REF_RE.match(str(mg.get("head_ref", "")))
-    if m:
-        nums.add(int(m.group(1)))
     base, head = str(mg.get("base_sha", "")), str(mg.get("head_sha", ""))
     if re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head):
         cmp = fetch(f"/repos/{repo}/compare/{base}...{head}")
@@ -74,6 +82,12 @@ def queue_prs(event: dict, repo: str, fetch: Fetch) -> list[int]:
             if s:
                 nums.add(int(s.group(1)))
     return sorted(nums)
+
+
+def pr_head(repo: str, n: int, fetch: Fetch) -> str:
+    pr = fetch(f"/repos/{repo}/pulls/{n}")
+    sha = str(((pr or {}).get("head") or {}).get("sha", "")) if isinstance(pr, dict) else ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
 
 
 def validator_state(repo: str, sha: str, fetch: Fetch) -> str:
@@ -125,24 +139,27 @@ def append_step_summary(text: str) -> None:
 def run(event_name: str, event: dict, repo: str, fetch: Fetch, out=print,
         summary: Callable[[str], None] | None = None) -> int:
     if event_name == "merge_group":
-        prs = queue_prs(event, repo, fetch)
-        if not prs:
-            out("FAIL: no PR found in this merge queue entry (failing closed)")
+        n = queue_pr(event)
+        if n is None:
+            out("FAIL: no pr-N in this merge queue branch name (failing closed)")
             return 1
-        bad = 0
-        for n in prs:
-            pr = fetch(f"/repos/{repo}/pulls/{n}")
-            sha = str(((pr or {}).get("head") or {}).get("sha", "")) if isinstance(pr, dict) else ""
-            if not re.fullmatch(r"[0-9a-f]{40}", sha):
-                out(f"FAIL: PR #{n}: head sha not readable")
-                bad += 1
-                continue
+        sha = pr_head(repo, n, fetch)
+        if not sha:
+            out(f"FAIL: PR #{n}: head sha not readable")
+            ok = False
+        else:
             state = validator_state(repo, sha, fetch)
             ok = state == "success"
             out(f"{'OK' if ok else 'FAIL'}: PR #{n} head {sha[:12]}: {CONTEXT} {state}")
-            bad += 0 if ok else 1
-        if bad:
-            out(f"Validator has not passed {bad} PR head(s) in this entry; it leaves the queue.")
+        for m in subject_prs(event, repo, fetch):
+            if m == n:
+                continue
+            msha = pr_head(repo, m, fetch)
+            mstate = validator_state(repo, msha, fetch) if msha else "head sha not readable"
+            out(f"REPORT: PR #{m} head {msha[:12] or '?'}: {CONTEXT} {mstate} "
+                "(already merged; report only)")
+        if not ok:
+            out(f"Validator has not passed PR #{n}, the PR this entry merges; it leaves the queue.")
             return 1
         return 0
     if event_name == "pull_request":

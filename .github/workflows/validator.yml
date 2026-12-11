@@ -2,9 +2,11 @@
 # .github/workflows/validator.yml (#810, F110). tools/check_validator_pass.py
 # is a byte-identical copy of the-mill's script; see docs/validator-pass.md.
 #
-# On merge_group it passes only when every PR in the queue entry has a
-# `validator` success status on its head sha, posted by the
-# si4ai-validator app (login and type checked, #811, F111). On pull_request
+# On merge_group it passes only when the PR named by the queue branch's
+# pr-N, the PR being merged, has a `validator` success status on its head
+# sha, posted by the si4ai-validator app (login and type checked, #811,
+# F111). Squash-subject PRs already merged in the entry, such as card PRs
+# on a release branch, are reported only (card 1567). On pull_request
 # it reports the state and passes, so a PR can wait for its pass without a
 # red check. The caller requires validator_pass, or the validator status
 # itself, so the merge queue enforces the verdict.
