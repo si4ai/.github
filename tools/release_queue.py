@@ -20,8 +20,9 @@ ensure creates the ruleset "merge queue <branch>" from
 tools/release_queue_template.json, unless a ruleset with that name, or one
 that targets exactly that ref, already exists (then it logs and does
 nothing). cleanup deletes only a ruleset whose name is exactly
-"merge queue <branch>", whose only rule is merge_queue, and whose include
-list is exactly that one ref. Any other ruleset is never touched.
+"merge queue <branch>", a branch ruleset owned by the repository itself
+(not a tag ruleset, not one inherited from the organization), whose only
+rule is merge_queue, and whose include list is exactly that one ref. Any other ruleset is never touched.
 
 --dry-run still reads (GET) so it can tell create from skip, and prints the
 write it would make instead of making it.
@@ -143,6 +144,8 @@ def is_queue_only(detail: dict, branch: str) -> bool:
     rules = detail.get("rules")
     return (
         detail.get("name") == ruleset_name(branch)
+        and detail.get("target") == "branch"
+        and detail.get("source_type") == "Repository"
         and isinstance(rules, list)
         and len(rules) == 1
         and isinstance(rules[0], dict)

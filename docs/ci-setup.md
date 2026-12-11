@@ -78,9 +78,12 @@ file locking on delete or rename, the default cp1252 encoding, and
 process and shell quoting.
 
 The Windows job runs the full suite, not a selected subset, when the
-event is a pull request whose base is `main` or a merge-queue entry whose
-base is `refs/heads/main`. Card pull requests and queue runs into
-`release/**`, and pushes, skip it at the job level. It has no
+gate plan names it (`into_main` in `ci/gate.toml`): a pull request whose
+base is `main`, a merge-queue entry whose base is `refs/heads/main`, or
+the push to `main` after the merge. The job reads the plan from `select`
+rather than deciding for itself, so it runs exactly when `ci_gate`
+expects it. Card pull requests and queue runs into `release/**`, and
+pushes to other branches, skip it at the job level. It has no
 `continue-on-error`. The required check that blocks the merge is the one
 that covers it: `ci_gate` where a gate is the required check (the-mill,
 rco), or the Windows check name itself in the `main` ruleset.

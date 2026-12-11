@@ -228,6 +228,28 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(rq.cleanup(api, REPO, "release/0.2.3", False, lambda m: None), "kept")
         self.assertEqual(api.writes, [])
 
+    def test_name_match_that_is_not_a_branch_ruleset_is_left_alone(self):
+        for target in ("tag", "push", None):
+            d = copy.deepcopy(load("ruleset_28800429.json"))
+            if target is None:
+                d.pop("target")
+            else:
+                d["target"] = target
+            api = FakeApi({28800429: d})
+            self.assertEqual(rq.cleanup(api, REPO, "release/0.2.3", False, lambda m: None), "kept", target)
+            self.assertEqual(api.writes, [], target)
+
+    def test_name_match_from_the_organization_is_left_alone(self):
+        for source_type in ("Organization", None):
+            d = copy.deepcopy(load("ruleset_28800429.json"))
+            if source_type is None:
+                d.pop("source_type")
+            else:
+                d["source_type"] = source_type
+            api = FakeApi({28800429: d})
+            self.assertEqual(rq.cleanup(api, REPO, "release/0.2.3", False, lambda m: None), "kept", source_type)
+            self.assertEqual(api.writes, [], source_type)
+
     def test_a_similar_name_is_not_a_match(self):
         listing = load("rulesets_list.json")
         for r in listing:

@@ -26,9 +26,10 @@ MERGE, grouping ALLGREEN, up to 2 entries building, 1 to 4 merging, 1 minute
 wait, 60 minute check timeout, no bypass actors. Change the template here and
 every caller gets it at its next pin bump.
 
-Cleanup deletes only a ruleset that has all three: the exact name
+Cleanup deletes only a ruleset that has all of these: the exact name
 `merge queue release/X`, one rule that is `merge_queue`, and an include list
-of exactly `refs/heads/release/X`. A ruleset that matches the name but not
+of exactly `refs/heads/release/X`, a `branch` target, and a repository
+source (not inherited from the organization). A ruleset that matches the name but not
 the rest is logged and left alone.
 
 ## Token
