@@ -192,6 +192,7 @@ exit
 expect
 expensive
 export
+extra
 fail
 fake
 false

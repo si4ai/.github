@@ -32,6 +32,25 @@ requests enter a merge queue together; run it from a clone of the caller.
 Both are moved from repo-context-optimizer, with the-mill's identical
 `queue_batch.py`; their tests are in `tests/`.
 
+## Range scripts through one action
+
+`actions/range-scan` is a composite action that runs a script from this
+repo's `tools/` over the commit range of the event (pull request: merge
+base to head; merge queue: base to head; push: before to sha). The caller's
+job keeps its own id, so a required check name does not change; the caller
+checks its repo out with `fetch-depth: 0` first:
+
+```yaml
+      - uses: si4ai/.github/actions/range-scan@<40-hex sha>
+        with:
+          script: check_role_trailer.py
+          # args: --strict   # fail on a finding; default is report only
+```
+
+`tools/check_role_trailer.py` (moved from repo-context-optimizer) reports
+commits with no known `Role:` trailer; the roles come from `roles` in the
+caller's `ci/hygiene.toml`. A bot-authored commit may omit the trailer.
+
 ## Git hooks from one copy
 
 `templates/githooks/hook` is the one pre-commit and commit-msg shim. A
