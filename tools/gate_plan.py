@@ -53,8 +53,8 @@ ci/gate.toml keys (all optional):
     tag = [...]                      # planned on a push of a v* tag (PUSH_REF, else
                                      # GITHUB_REF): release.yml calls ci.yml at the
                                      # tag, so the full suites run again before publish
-    [fold]                           # one job planned on a fold, or on its flag
-    job = "validator_checks"
+    [fold]                           # job(s) planned on a fold, or on its flag
+    job = "validator_checks"         # one job, or jobs = ["a", "b"], or both
     flag = "config_tamper"
     base = "main"                    # PR_BASE_REF
     head_prefix = "release/"         # PR_HEAD_REF starts with this
@@ -142,7 +142,9 @@ def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
             and _ref(env.get("PR_HEAD_REF", "")).startswith(fold.get("head_prefix", "release/"))
         )
         if fold.get("flag") in on or on_fold:
-            jobs.add(fold["job"])
+            if "job" in fold:
+                jobs.add(fold["job"])
+            jobs |= set(fold.get("jobs", ()))
     return sorted(jobs)
 
 

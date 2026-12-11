@@ -341,3 +341,22 @@ class ReleaseTag(unittest.TestCase):
         self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/tags/nightly"), ["a"])
         self.assertEqual(self.plan(EVENT_NAME="pull_request", GITHUB_REF="refs/tags/v1.0.0"), ["a"])
         self.assertEqual(self.plan(EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/tags/v1.0.0"), ["a"])
+
+
+class FoldJobsList(unittest.TestCase):
+    """[fold] jobs: several jobs planned together on a fold into main."""
+
+    CFG = {"always": ["a"], "fold": {"jobs": ["full_x", "full_y"], "base": "main", "head_prefix": "release/"}}
+
+    def test_a_fold_plans_every_listed_job(self) -> None:
+        env = {"EVENT_NAME": "pull_request", "PR_BASE_REF": "main", "PR_HEAD_REF": "release/0.8.22"}
+        self.assertEqual(gp.plan({}, env, self.CFG), ["a", "full_x", "full_y"])
+
+    def test_a_card_pr_plans_none_of_them(self) -> None:
+        env = {"EVENT_NAME": "pull_request", "PR_BASE_REF": "release/0.8.22", "PR_HEAD_REF": "card/x"}
+        self.assertEqual(gp.plan({}, env, self.CFG), ["a"])
+
+    def test_job_and_jobs_together(self) -> None:
+        cfg = {"fold": {"job": "v", "jobs": ["w"]}}
+        env = {"EVENT_NAME": "pull_request", "PR_BASE_REF": "main", "PR_HEAD_REF": "release/1"}
+        self.assertEqual(gp.plan({}, env, cfg), ["v", "w"])
