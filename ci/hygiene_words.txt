@@ -175,7 +175,6 @@ docs
 doctrine
 document
 documentation
-dogfooding
 done
 downloads
 drop

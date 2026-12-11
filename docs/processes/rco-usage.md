@@ -9,7 +9,7 @@ Repo commands (git, gh, pytest, builds, scripts) run under
 
 ## Testing a change
 
-Every Builder job runs only the tests that
+Builder jobs run only the tests that
 `rco tests BASE HEAD --list` picks, under `tw --card <card>`, instead of
 the full suite. When a change touches CI or workflow files, rco reports
 `run_all` and we run all tests. pytest runs with at most `-n 2`, and each
@@ -34,14 +34,9 @@ Look a file up with `rco map --for FILE`, or a name with
 
 ## In CI
 
-si4ai gates use `rco tests --passed RECORD`, so a merge-queue run skips
-tests that already passed on the same tree. CI jobs are picked per
-language from what rco says changed.
+CI: which repos select tests with rco, and how passed trees are reused,
+is in [docs/ci-setup.md](../ci-setup.md).
 
 ## Finding friction
 
-Anything awkward in these runs becomes a card. Dogfooding rco and tw is
-the main source of rco bugs and fixes.
-
-The RCO 0.2.4 remeasure showed cold agents' uptake: `rco diff` 12 of 48
-rco answers, `merge-check` 9, `rco tests` 7, `map --preload` 3.
+Anything awkward in these runs becomes a card.
