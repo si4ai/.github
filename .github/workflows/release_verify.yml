@@ -118,8 +118,9 @@ jobs:
           STRICT: ${{ inputs.strict }}
         run: |
           set -uo pipefail
-          python .si4ai-github/tools/check_pack.py "$DIST"
-          rc=$?
+          # The step shell is bash -e: catch the exit code, do not let it end the step.
+          rc=0
+          python .si4ai-github/tools/check_pack.py "$DIST" || rc=$?
           if [ "$rc" != 0 ] && [ "$STRICT" != "true" ]; then
             echo "::warning title=check_pack::report only (strict: false): $rc, see the findings above"
             exit 0
