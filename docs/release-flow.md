@@ -146,6 +146,34 @@ land with the fold, rather than opening them straight to `main`.
 Seat invites for mill desks use the project roster (`the-mill`), not
 the Office roster.
 
+## the-mill pre-release before the fold (from 0.8.23)
+
+the-mill needs a complete install to test, so some bugs show only after
+the ship. Starting with 0.8.23, each the-mill release adds a pre-release
+step before its fold into `main`:
+
+1. The release desk bumps the version on `release/X.Y.Z` to `X.Y.Zrc1`
+   and tags `vX.Y.Zrc1` on the release head. the-mill `release.yml`
+   reruns CI and publishes the rc to real PyPI through the same trusted
+   publishing path. An rc tag is accepted only from a commit on
+   `origin/release/X.Y.Z`; a final `vX.Y.Z` tag still needs `main`.
+2. PyPI does not list a pre-release as the latest version, and pip skips
+   pre-releases unless the version is pinned or `--pre` is passed.
+3. The pinned rc is installed on the normal the-mill hosts: the shared
+   aws office, which everyone uses, and omen, the dev wall. There is no
+   separate staging office.
+4. gardener dogfoods and measures the rc there. A bug is fixed on the
+   release branch and the next rc (`rc2`, `rc3`, ...) is published and
+   measured the same way. Using up version numbers is fine.
+5. Only after gardener confirms the rc post-PyPI do the final bump to
+   `X.Y.Z`, the validator Pass, the fold into `main` and the final ship
+   happen.
+
+Every other product (repo-context-optimizer, md2xarticle and the rest)
+keeps its current flow, with no rc: gardener confirms from the
+release-branch head before PyPI. No repo uses TestPyPI; it is dropped
+everywhere.
+
 ## One validator Pass, then fold into main
 
 The validator Pass is pinned to a version label. Any merge into `main`
