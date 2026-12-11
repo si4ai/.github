@@ -1,0 +1,62 @@
+name: range-scan
+description: >-
+  Run a shared range script from this repo's tools/ over the commit range of
+  the event (pull request: merge base to head; merge queue: base to head;
+  push: before to sha). The caller's job keeps its own id, so a required
+  check name does not change. The caller checks its repo out first with
+  fetch-depth 0. Report only unless the caller passes --strict in args.
+inputs:
+  script:
+    description: File name under tools/, for example check_role_trailer.py
+    required: true
+  args:
+    description: Extra arguments for the script, split on spaces
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SCRIPT: ${{ inputs.script }}
+        ARGS: ${{ inputs.args }}
+        ACTION_PATH: ${{ github.action_path }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        MQ_BASE: ${{ github.event.merge_group.base_sha }}
+        MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
+        PUSH_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        case "$SCRIPT" in
+          ""|*[!A-Za-z0-9_.]*) echo "range-scan: bad script name" >&2; exit 2 ;;
+        esac
+        tool="$ACTION_PATH/../../tools/$SCRIPT"
+        [ -f "$tool" ] || { echo "range-scan: no tools/$SCRIPT in this action's repo" >&2; exit 2; }
+        base=""
+        head="$PUSH_SHA"
+        case "$EVENT_NAME" in
+          pull_request)
+            head="$PR_HEAD"
+            base=$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")
+            ;;
+          merge_group)
+            base="$MQ_BASE"
+            head="$MQ_HEAD"
+            ;;
+          push)
+            base="$PUSH_BEFORE"
+            ;;
+        esac
+        if ! git cat-file -e "${base:-missing}^{commit}" 2>/dev/null; then
+          base=$(git rev-parse --verify --quiet "$head^1" || true)
+          echo "no usable base for this event; scanning the last commit against its first parent."
+        fi
+        if [ -z "$base" ]; then
+          echo "root commit, nothing to compare: no $SCRIPT report."
+          exit 0
+        fi
+        # shellcheck disable=SC2086 # ARGS is words by design
+        python3 "$tool" --base "$base" --head "$head" $ARGS

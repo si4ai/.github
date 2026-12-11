@@ -89,3 +89,19 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/hygiene.yml
+
+  # The composite action actions/range-scan run on this repo's own commits
+  # (report only). It proves the action live; no ruleset requires it.
+  role_trailer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./actions/range-scan
+        with:
+          script: check_role_trailer.py
