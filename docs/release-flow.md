@@ -154,10 +154,11 @@ step before its fold into `main`:
 
 1. The release desk bumps the version on `release/X.Y.Z` to `X.Y.Zrc1`
    (a PR onto the release branch).
-2. validator gives a Pass at that release-branch head. Every build
-   published to PyPI needs a validator Pass at its sha, an rc included;
-   an rc is not a fold into `main`, so it has its own Pass. Nothing is
-   tagged before it.
+2. validator gives a Pass at that release-branch head. A Pass is tied to
+   the code at a sha, not to the step: whichever comes first, an rc
+   publish or the fold into `main`, needs it. Every build published to
+   PyPI has a Pass at its sha or at an earlier sha it may reuse (see the
+   list below). Nothing is tagged before it.
 3. The release desk tags `vX.Y.ZrcN` on the passed head. the-mill
    `release.yml` reruns CI and publishes the rc to real PyPI through the
    same trusted publishing path. An rc tag is accepted only from a commit
@@ -172,9 +173,18 @@ step before its fold into `main`:
    same sequence: bump, validator Pass at that head, tag, publish,
    install, measure. Using up version numbers is fine.
 6. Only after gardener confirms the rc post-PyPI do the final bump to
-   `X.Y.Z`, the validator Pass, the fold into `main` and the final ship
-   happen. The final `vX.Y.Z` tag reuses the Pass from the fold, so it
-   needs no second one.
+   `X.Y.Z`, the fold into `main` and the final ship happen. The bump
+   touches only the changelog and the version line, so the rc Pass
+   carries over: the fold and the final `vX.Y.Z` tag need no second one.
+
+A later fold, or a final non-rc tag, reuses an earlier Pass when the diff
+from the passed sha touches only these files:
+
+- `CHANGELOG.md`
+- docs (files under `docs/` and other markdown prose)
+- the version line in `pyproject.toml`
+
+Any other file change needs a fresh Pass at the new head.
 
 Every other product (repo-context-optimizer, md2xarticle and the rest)
 keeps its current flow, with no rc: gardener confirms from the
@@ -187,9 +197,10 @@ The validator Pass is pinned to a version label. Any merge into `main`
 needs that Pass, together with the Windows job. Prefer to do this once
 per release, on the release-branch fold. If a PR lands on `main` alone,
 it still needs both.
-The same Pass rule covers every build published to PyPI: a final tag
-reuses the fold Pass, and a pre-release tag (the-mill rcN) needs its own
-Pass at its head.
+The same Pass rule covers every build published to PyPI. The Pass is tied
+to the code at a sha: whichever comes first, a pre-release publish (the-mill
+rcN) or the fold, needs it, and a later fold or final tag reuses it only
+when the diff touches just the changelog, docs and the version line.
 
 ## Standard product pipeline
 
