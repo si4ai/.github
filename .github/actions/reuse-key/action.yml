@@ -1,0 +1,38 @@
+# The fingerprint a test job records so a later run can prove it is the same run
+# (tools/reuse_pass.py --key). Run it in the heavy job after checkout and
+# setup-python, then name a following step with the key so the jobs API shows it:
+#   - id: reuse_key
+#     uses: si4ai/.github/.github/actions/reuse-key@<sha>
+#     with: { job: pytest_sql_run }
+#   - name: ${{ steps.reuse_key.outputs.key }}
+#     run: "true"
+name: reuse-key
+description: Print the fingerprint key of the current job.
+inputs:
+  job:
+    description: This job's name, exactly as its check run is named.
+    required: true
+  workflow:
+    description: The caller workflow file.
+    default: .github/workflows/ci.yml
+  lock-glob:
+    description: Glob of the lock or constraints files the job installs from.
+    default: tools/ci-lock/*.txt
+outputs:
+  key:
+    description: The key, or empty when a part of it is unknown.
+    value: ${{ steps.key.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      env:
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        REUSE_JOB: ${{ inputs.job }}
+        REUSE_WORKFLOW: ${{ inputs.workflow }}
+        REUSE_LOCK_GLOB: ${{ inputs.lock-glob }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python "$ACTION_PATH/../../../tools/reuse_pass.py" --key "$REUSE_JOB" \
+          --workflow "$REUSE_WORKFLOW" --lock-glob "$REUSE_LOCK_GLOB"

@@ -25,11 +25,13 @@ another
 any
 apache
 api
+app
 append
 apply
 approach
 april
 archive
+arm
 assert
 assign
 async
@@ -38,11 +40,13 @@ attribute
 auditor
 august
 auth
+authorization
 automagic
 aws
 bad
 barrier
 base
+bearer
 before
 behavior
 below
@@ -76,6 +80,7 @@ capability
 card
 cards
 cargo
+carry
 case
 change
 changed
@@ -83,6 +88,7 @@ changelog
 changes
 check
 checked
+checkouts
 cherry
 choose
 claim
@@ -101,6 +107,7 @@ cls
 code
 codex
 cold
+collapse
 color
 column
 columns
@@ -109,6 +116,7 @@ commands
 commit
 commits
 compare
+composite
 compresses
 config
 conflict
@@ -139,6 +147,7 @@ debian
 debug
 decade
 december
+decision
 declare
 decorator
 default
@@ -209,6 +218,7 @@ files
 find
 finding
 findings
+fingerprint
 first
 fix
 fixture
@@ -230,8 +240,10 @@ frozen
 full
 function
 functions
+gap
 garden
 gardener
+gates
 gemini
 get
 git
@@ -239,6 +251,7 @@ github
 gitlab
 given
 glance
+glob
 globex
 go
 graph
@@ -355,7 +368,9 @@ name
 names
 need
 neither
+never
 new
+newest
 next
 node
 non
@@ -417,6 +432,7 @@ pending
 per
 performance
 performant
+permissions
 personal
 phase
 picks
@@ -436,6 +452,7 @@ popen
 port
 power
 pre
+prefer
 print
 println
 private
@@ -458,6 +475,7 @@ qualified
 query
 queue
 queued
+ran
 random
 read
 readers
@@ -484,11 +502,14 @@ requests
 require
 required
 reset
+resource
 result
 results
 retag
+retry
 return
 returns
+reused
 review
 rewrite
 rfc
@@ -551,6 +572,7 @@ slack
 small
 some
 something
+space
 speech
 spell
 sql
@@ -572,6 +594,7 @@ such
 summary
 sunday
 swagger
+switch
 sym
 sync
 table

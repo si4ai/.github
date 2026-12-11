@@ -21,6 +21,9 @@ sys.path.insert(0, str(HERE.parent / "tools"))
 
 import gate_plan as gp  # noqa: E402
 
+sys.path.insert(0, str(HERE))
+import test_reuse_pass as trp  # noqa: E402  (the fake GitHub API of the reuse lookup)
+
 FIXTURE = HERE / "fixtures" / "gate" / "caller_gate.toml"
 CFG = gp.tomllib.loads(FIXTURE.read_text(encoding="utf-8"))
 PR = {"EVENT_NAME": "pull_request", "PR_BASE_REF": "release/0.2.3", "PR_HEAD_REF": "card/x"}
@@ -133,6 +136,187 @@ class Cli(unittest.TestCase):
     def test_a_missing_command_is_a_usage_error(self) -> None:
         self.assertEqual(self.run_cli([], {})[0], 2)
         self.assertEqual(self.run_cli(["--root"], {})[0], 2)
+
+
+MAIN_CFG = {"always": ["a"], "into_main": ["win"], "event_jobs": {"push": ["p"]}}
+
+
+class IntoMain(unittest.TestCase):
+    """into_main: planned only on a pull request, merge group or push whose target is main."""
+
+    def plan(self, **env):
+        return gp.plan({}, env, MAIN_CFG)
+
+    def test_pull_request_onto_main_plans_it_and_onto_a_release_branch_does_not(self) -> None:
+        self.assertEqual(self.plan(EVENT_NAME="pull_request", PR_BASE_REF="main"), ["a", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="pull_request", PR_BASE_REF="refs/heads/main"), ["a", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="pull_request", PR_BASE_REF="release/0.3"), ["a"])
+        self.assertEqual(self.plan(EVENT_NAME="pull_request", GITHUB_BASE_REF="main"), ["a", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="pull_request", PR_BASE_REF="release/0.3", GITHUB_BASE_REF="main"), ["a"])
+
+    def test_merge_group_follows_its_base(self) -> None:
+        self.assertEqual(self.plan(EVENT_NAME="merge_group", MQ_BASE_REF="refs/heads/main"), ["a", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="merge_group", MQ_BASE_REF="refs/heads/release/0.3"), ["a"])
+        queue = "refs/heads/gh-readonly-queue/main/pr-12-" + "f" * 40
+        self.assertEqual(self.plan(EVENT_NAME="merge_group", GITHUB_REF=queue), ["a", "win"])
+        queue = "refs/heads/gh-readonly-queue/release/0.3/pr-12-" + "f" * 40
+        self.assertEqual(self.plan(EVENT_NAME="merge_group", GITHUB_REF=queue), ["a"])
+        self.assertEqual(self.plan(EVENT_NAME="merge_group"), ["a"])
+
+    def test_push_to_main_plans_it_and_other_pushes_do_not(self) -> None:
+        self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/heads/main"), ["a", "p", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="push", PUSH_REF="refs/heads/main"), ["a", "p", "win"])
+        self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/heads/release/0.3"), ["a", "p"])
+        self.assertEqual(self.plan(EVENT_NAME="push", GITHUB_REF="refs/tags/main"), ["a", "p"])
+
+    def test_other_events_never_plan_it(self) -> None:
+        for event in ("workflow_dispatch", "schedule", "pull_request_target", ""):
+            with self.subTest(event=event):
+                self.assertEqual(self.plan(EVENT_NAME=event, PR_BASE_REF="main", GITHUB_REF="refs/heads/main"), ["a"])
+
+    def test_a_config_without_the_key_plans_as_before(self) -> None:
+        for env in (dict(PR, PR_BASE_REF="main"), {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"},
+                    {"EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"}):
+            with self.subTest(env=env):
+                legacy = {k: v for k, v in CFG.items() if k != "into_main"}
+                self.assertNotIn("into_main", CFG)
+                self.assertEqual(gp.plan({"pytest": "true"}, env, legacy), gp.plan({"pytest": "true"}, env, CFG))
+        self.assertEqual(gp.plan({}, dict(PR, PR_BASE_REF="main"), {"always": ["a"]}), ["a"])
+
+    def test_the_md2xarticle_draft_config_plans_the_same(self) -> None:
+        """The draft gate.toml this key was ported from, with its own expectations."""
+        cfg = gp.tomllib.loads(
+            'always = ["hygiene", "pytest"]\n'
+            'into_main = ["pytest_windows", "package_windows"]\n'
+            'event_jobs.pull_request = ["pr_text"]\n'
+            '[fold]\njob = "pytest_full"\nbase = "main"\nhead_prefix = "release/"\n'
+        )
+        base = {"hygiene", "pytest"}
+        win = {"pytest_windows", "package_windows"}
+        p = lambda **e: set(gp.plan({}, e, cfg))  # noqa: E731
+        self.assertEqual(p(EVENT_NAME="pull_request", PR_BASE_REF="release/0.3", PR_HEAD_REF="card/x"), base | {"pr_text"})
+        self.assertEqual(p(EVENT_NAME="pull_request", PR_BASE_REF="main", PR_HEAD_REF="card/x"), base | {"pr_text"} | win)
+        self.assertIn("pytest_full", p(EVENT_NAME="pull_request", PR_BASE_REF="main", PR_HEAD_REF="release/0.3"))
+        self.assertEqual(p(EVENT_NAME="merge_group", MQ_BASE_REF="refs/heads/release/0.3"), base)
+        self.assertEqual(p(EVENT_NAME="merge_group", MQ_BASE_REF="refs/heads/main"), base | win)
+
+
+# ---- the judge and a job reuse-pass skipped ----------------------------------
+
+JOB = trp.JOB
+LINK = f"https://github.com/{trp.REPO}/actions/runs/500/job/1"
+REUSE_ENV = dict(trp.ENV, REUSED=json.dumps({JOB: LINK}), REUSE_KEYS=json.dumps({JOB: trp.KEY}))
+OLDER, NEWER = "2026-12-10T10:00:00Z", "2026-12-10T11:00:00Z"
+
+
+def reuse_needs(job_result="skipped", reuse_result="success"):
+    return {"select": {"result": "success"}, "reuse": {"result": reuse_result}, JOB: {"result": job_result}}
+
+
+class ReuseJudge(unittest.TestCase):
+    PLANNED = ["reuse", JOB]
+
+    def verdict(self, api, env=None, needs=None):
+        logs: list[str] = []
+        needs = needs or reuse_needs()
+        ok, probs = gp.verify_reuse(needs, self.PLANNED, env or REUSE_ENV, fetch=api, log=logs.append)
+        return gp.judge(needs, self.PLANNED, ok) + probs, ok
+
+    def test_a_reuse_skip_with_valid_evidence_passes(self) -> None:
+        probs, ok = self.verdict(trp.Api([trp.cr(1, "success", OLDER)]))
+        self.assertEqual(probs, [])
+        self.assertEqual(ok, {JOB})
+
+    def test_a_skip_without_evidence_fails(self) -> None:
+        def no_api(path):
+            raise AssertionError("no evidence must not call the API: " + path)
+
+        for env in ({k: v for k, v in REUSE_ENV.items() if k != "REUSED"},
+                    dict(REUSE_ENV, REUSED=json.dumps({JOB: ""})),
+                    dict(REUSE_ENV, REUSED=json.dumps({"other_job": LINK}))):
+            with self.subTest(env=env.get("REUSED")):
+                probs, ok = self.verdict(no_api, env)
+                self.assertEqual(ok, set())
+                self.assertIn(f"{JOB} is skipped, expected success", probs)
+
+    def test_evidence_with_no_job_link_or_no_key_fails(self) -> None:
+        api = trp.Api([trp.cr(1, "success", OLDER)])
+        for env, why in ((dict(REUSE_ENV, REUSED=json.dumps({JOB: "passed earlier"})), "names no workflow job"),
+                         (dict(REUSE_ENV, REUSE_KEYS="{}"), "no fingerprint key"),
+                         (dict(REUSE_ENV, REUSED="[not json"), "not a JSON object")):
+            with self.subTest(why=why):
+                probs, ok = self.verdict(api, env)
+                self.assertEqual(ok, set())
+                self.assertTrue(any(why in p for p in probs), probs)
+
+    def test_evidence_pointing_at_a_failed_run_fails(self) -> None:
+        probs, ok = self.verdict(trp.Api([trp.cr(1, "failure", OLDER)]))
+        self.assertEqual(ok, set())
+        self.assertTrue(probs)
+        probs, ok = self.verdict(trp.Api([trp.cr(1, "success", OLDER)], job_conclusion="failure"))
+        self.assertEqual(ok, set())
+
+    def test_evidence_pointing_at_another_fingerprint_fails(self) -> None:
+        other = trp.rp.key_for(JOB, dict(trp.COMPS, tree="z" * 40))
+        probs, ok = self.verdict(trp.Api([trp.cr(1, "success", OLDER)], key=other))
+        self.assertEqual(ok, set())
+        self.assertIn(f"{JOB} is skipped, expected success", probs)
+
+    def test_a_newer_failure_beats_an_older_pass(self) -> None:
+        api = trp.Api([trp.cr(1, "success", OLDER), trp.cr(2, "failure", NEWER)])
+        probs, ok = self.verdict(api)
+        self.assertEqual(ok, set())
+        self.assertTrue(any("no passing run" in p for p in probs), probs)
+
+    def test_a_link_that_is_not_the_newest_pass_fails(self) -> None:
+        api = trp.Api([trp.cr(1, "success", OLDER), trp.cr(2, "success", NEWER)])
+        probs, ok = self.verdict(api)
+        self.assertEqual(ok, set())
+        self.assertTrue(any("not the newest passing run" in p for p in probs), probs)
+
+    def test_a_lookup_error_fails_closed(self) -> None:
+        for exc in (trp.rp.RateLimited("GitHub API rate limit, resets at 12:00:00 UTC"),
+                    trp.rp.ApiError("GitHub API error: status 500"), KeyError("check_runs")):
+            def boom(path, exc=exc):
+                raise exc
+
+            with self.subTest(exc=type(exc).__name__):
+                probs, ok = self.verdict(boom)
+                self.assertEqual(ok, set())
+                self.assertTrue(any("reuse check failed" in p for p in probs), probs)
+
+    def test_a_failed_reuse_job_or_a_never_skip_event_refuses_every_claim(self) -> None:
+        def no_api(path):
+            raise AssertionError(path)
+
+        probs, ok = self.verdict(no_api, needs=reuse_needs(reuse_result="failure"))
+        self.assertEqual(ok, set())
+        for over in ({"EVENT_NAME": "merge_group"}, {"EVENT_NAME": "push"}, {"PR_BASE_REF": "main"},
+                     {"PR_HEAD_REPO": "someone/example"}):
+            with self.subTest(over=over):
+                probs, ok = self.verdict(no_api, dict(REUSE_ENV, **over))
+                self.assertEqual(ok, set())
+                self.assertTrue(any("no reuse skip counts" in p for p in probs), probs)
+
+    def test_proof_only_excuses_a_skip(self) -> None:
+        api = trp.Api([trp.cr(1, "success", OLDER)])
+        for result in ("failure", "cancelled"):
+            with self.subTest(result=result):
+                probs, ok = self.verdict(api, needs=reuse_needs(job_result=result))
+                self.assertEqual(ok, set())
+                self.assertIn(f"{JOB} is {result}, expected success", probs)
+        unplanned = {"select": {"result": "success"}, "reuse": {"result": "success"}, JOB: {"result": "skipped"}}
+        self.assertEqual(gp.judge(unplanned, ["reuse"], {JOB}), [])
+        self.assertTrue(gp.judge(dict(unplanned, **{JOB: {"result": "success"}}), ["reuse"], {JOB}))
+
+    def test_cli_judge_without_reuse_env_calls_no_api(self) -> None:
+        planned = ["pytest"]
+        env = {"NEEDS": json.dumps(needs(planned, {"pytest": {"result": "skipped"}})), "PLAN": json.dumps(planned)}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                mock.patch.object(gp.rp, "http_fetch", side_effect=AssertionError("no API")):
+            self.assertEqual(gp.main(["gate_plan.py", "judge"]), 1)
+        self.assertIn("pytest is skipped, expected success", out.getvalue())
 
 
 if __name__ == "__main__":

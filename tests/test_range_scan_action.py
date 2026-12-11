@@ -52,7 +52,39 @@ class ShippedText(unittest.TestCase):
             self.assertIn(f"        {name}: ${{{{", text, name)
 
 
-@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "git and bash needed")
+def find_bash() -> str | None:
+    """The bash GitHub runs `shell: bash` with.
+
+    On Windows that is Git Bash. A plain `bash` on PATH can be
+    the System32 bash.exe, the WSL launcher, which fails when no distro
+    is installed, so look next to git (under Git/cmd or Git/mingw64/bin)
+    and in the default Git install folders, and
+    never pick a bash under System32 or SysWOW64.
+    """
+    if os.name != "nt":
+        return shutil.which("bash")
+    candidates: list[Path] = []
+    git_exe = shutil.which("git")
+    if git_exe:
+        root = Path(git_exe).resolve().parent.parent
+        candidates += [root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"]
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(var)
+        if base:
+            candidates += [Path(base) / "Git" / "bin" / "bash.exe", Path(base) / "Programs" / "Git" / "bin" / "bash.exe"]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    found = shutil.which("bash")
+    if found and {"system32", "syswow64"} & {part.lower() for part in Path(found).parts}:
+        return None
+    return found
+
+
+BASH = find_bash()
+
+
+@unittest.skipUnless(shutil.which("git") and BASH, "git and bash needed")
 class Run(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -85,7 +117,7 @@ class Run(unittest.TestCase):
             EVENT_NAME="", PR_BASE="", PR_HEAD="", MQ_BASE="", MQ_HEAD="", PUSH_BEFORE="", PUSH_SHA=self.second,
         )
         env.update(event)
-        return subprocess.run(["bash", "-c", run_block()], cwd=self.repo, capture_output=True, text=True, env=env)
+        return subprocess.run([BASH, "-c", run_block()], cwd=self.repo, capture_output=True, text=True, env=env)
 
     def test_pull_request_scans_merge_base_to_head(self) -> None:
         res = self.run_action(EVENT_NAME="pull_request", PR_BASE=self.first, PR_HEAD=self.second)
