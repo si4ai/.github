@@ -12,10 +12,16 @@ Before any work starts, name the release it will go in. Create that
 release branch (for example `release/X.Y.Z`). Every card merge goes onto
 that branch, not onto `main`.
 
-Push the branch first, then create its per-branch merge-queue ruleset.
-If the ruleset already exists, disable it, push the branch, then
-re-enable the ruleset. Creating or leaving the ruleset active first
-blocks the push.
+Push the branch and its merge queue appears on its own: the
+`release_queue` workflow creates the ruleset `merge queue release/X.Y.Z`
+when the branch is created, and removes it after the release folds into
+`main`. Nothing to set by hand. See [release-queue.md](release-queue.md),
+which also has the manual commands if a repo has not adopted the workflow
+yet.
+
+Until the `RELEASE_RULESET_CLIENT_ID` and `RELEASE_RULESET_APP_KEY`
+secrets are set on a repo, the fallback is a hand copy of the previous
+release's queue ruleset, which needs the human's yes.
 
 ## The branch-fold loop
 

@@ -2,13 +2,16 @@
 # commit messages. never a personal name. one lower-case word per line.
 # mid-line title-case tokens must appear here; line and sentence starts
 # may also use lower-case words found in the tree.
+accept
 acme
+action
 actions
 adaptive
 add
 addr
 address
 admin
+administration
 affected
 after
 against
@@ -97,6 +100,7 @@ clamp
 class
 claude
 clean
+cleanup
 cli
 client
 clip
@@ -177,6 +181,8 @@ drop
 due
 each
 edge
+editing
+eleven
 else
 email
 emphasize
@@ -184,6 +190,7 @@ empty
 end
 engine
 english
+ensure
 enterprise
 entity
 entry
@@ -196,6 +203,7 @@ essentials
 event
 events
 every
+everything
 evidence
 example
 exception
@@ -367,6 +375,7 @@ must
 name
 names
 need
+needs
 neither
 never
 new
@@ -497,6 +506,7 @@ render
 reply
 repo
 report
+repository
 request
 requests
 require
@@ -551,6 +561,7 @@ september
 sequence
 serve
 server
+serves
 session
 set
 setup

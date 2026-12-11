@@ -1,0 +1,34 @@
+# This repo's own release-queue caller, called the way a caller repo does.
+name: release_queue
+
+on:
+  create:
+  delete:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-queue-${{ github.event.ref || github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release_queue:
+    # The shared workflow and tools/release_queue.py check the same things;
+    # this keeps runs for other branches and closed pull requests from starting.
+    if: >-
+      (github.event_name != 'pull_request'
+        && github.event.ref_type == 'branch'
+        && startsWith(github.event.ref, 'release/'))
+      || (github.event_name == 'pull_request'
+        && github.event.pull_request.merged == true
+        && startsWith(github.event.pull_request.head.ref, 'release/'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release_queue.yml
+    secrets:
+      RELEASE_RULESET_CLIENT_ID: ${{ secrets.RELEASE_RULESET_CLIENT_ID }}
+      RELEASE_RULESET_APP_KEY: ${{ secrets.RELEASE_RULESET_APP_KEY }}
