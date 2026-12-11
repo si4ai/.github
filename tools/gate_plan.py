@@ -50,6 +50,9 @@ ci/gate.toml keys (all optional):
                                      # GITHUB_BASE_REF), a merge group onto main
                                      # (MQ_BASE_REF, else the queue's GITHUB_REF),
                                      # or a push to main (PUSH_REF, else GITHUB_REF)
+    tag = [...]                      # planned on a push of a v* tag (PUSH_REF, else
+                                     # GITHUB_REF): release.yml calls ci.yml at the
+                                     # tag, so the full suites run again before publish
     [fold]                           # one job planned on a fold, or on its flag
     job = "validator_checks"
     flag = "config_tamper"
@@ -107,6 +110,14 @@ def target_branch(env: dict[str, str]) -> str:
     return ""
 
 
+def is_release_tag(env: dict[str, str]) -> bool:
+    """A push of a v* tag (release.yml's workflow_call keeps the tag push event)."""
+    if env.get("EVENT_NAME", "") != "push":
+        return False
+    ref = (env.get("PUSH_REF") or env.get("GITHUB_REF", "")).strip()
+    return ref.startswith("refs/tags/v")
+
+
 def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
     on = {k for k, v in flags.items() if str(v).lower() == "true"}
     event = env.get("EVENT_NAME", "")
@@ -121,6 +132,8 @@ def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
     jobs |= set((cfg.get("event_jobs") or {}).get(event, ()))
     if target_branch(env) == MAIN:
         jobs |= set(cfg.get("into_main", ()))
+    if is_release_tag(env):
+        jobs |= set(cfg.get("tag", ()))
     fold = cfg.get("fold")
     if fold:
         on_fold = (
