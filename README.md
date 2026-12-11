@@ -9,6 +9,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | --- | --- |
 | `.github/workflows/pr_text.yml` | Reusable PR and issue text scan (title, body, comments on post and edit; daily sweep). Fails on a hit. |
 | `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and the PR title and body. Report only unless `strict: true`. |
+| `.github/workflows/validator_carry.yml` | Reusable check `validator_carry`: carries the Validator App's Pass to a commit with the same tree on the same pull request. See `docs/validator-carry.md`. |
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
 | `.github/actions/reuse-pass`, `.github/actions/reuse-key` | Composite actions: skip a test job only when an identical run already passed (`tools/reuse_pass.py`). See `docs/reuse-pass.md`. |
 | `tools/` | The scripts the workflows run. |
