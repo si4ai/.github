@@ -160,7 +160,7 @@ step before its fold into `main`:
 2. PyPI does not list a pre-release as the latest version, and pip skips
    pre-releases unless the version is pinned or `--pre` is passed.
 3. The pinned rc is installed on the normal the-mill hosts: the shared
-   aws office, which everyone uses, and omen, the dev wall. There is no
+   aws office, which everyone uses, and the dev wall host. There is no
    separate staging office.
 4. gardener dogfoods and measures the rc there. A bug is fixed on the
    release branch and the next rc (`rc2`, `rc3`, ...) is published and
