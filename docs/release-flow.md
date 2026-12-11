@@ -153,6 +153,16 @@ needs that Pass, together with the Windows job. Prefer to do this once
 per release, on the release-branch fold. If a PR lands on `main` alone,
 it still needs both.
 
+## No PyPI publish without a Validator Pass
+
+Every build published to PyPI, a pre-release tag (`v0.8.23rc1`, from its
+release branch) or a final tag (`v0.8.23`, on main), needs a Validator Pass at
+that code. The reusable `release_pass_gate.yml` runs before `publish_pypi` and
+fails unless a Pass sits on the tagged commit, or on an ancestor when every
+changed file is a changelog file or differs only by the old release version
+replaced with the new one, line by line. Any other change needs a fresh Pass.
+See [release-pass-gate.md](release-pass-gate.md).
+
 ## Standard product pipeline
 
 the-mill, repo-context-optimizer and md2xarticle share one pipeline
