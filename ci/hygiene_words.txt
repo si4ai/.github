@@ -25,6 +25,8 @@ another
 any
 apache
 api
+app
+append
 apply
 approach
 april
@@ -37,12 +39,15 @@ attribute
 auditor
 august
 auth
+authorization
 automagic
 aws
 bad
 barrier
 base
+bearer
 before
+behavior
 below
 between
 body
@@ -74,6 +79,7 @@ capability
 card
 cards
 cargo
+carry
 case
 change
 changed
@@ -99,6 +105,7 @@ cls
 code
 codex
 cold
+collapse
 color
 column
 columns
@@ -107,6 +114,7 @@ commands
 commit
 commits
 compare
+composite
 compresses
 config
 conflict
@@ -137,6 +145,7 @@ debian
 debug
 decade
 december
+decision
 declare
 decorator
 default
@@ -207,6 +216,7 @@ files
 find
 finding
 findings
+fingerprint
 first
 fix
 fixture
@@ -228,8 +238,10 @@ frozen
 full
 function
 functions
+gap
 garden
 gardener
+gates
 gemini
 get
 git
@@ -237,6 +249,7 @@ github
 gitlab
 given
 glance
+glob
 globex
 go
 graph
@@ -329,6 +342,7 @@ march
 mark
 markdown
 marketo
+match
 maximum
 may
 measure
@@ -352,7 +366,9 @@ name
 names
 need
 neither
+never
 new
+newest
 next
 node
 non
@@ -414,8 +430,10 @@ pending
 per
 performance
 performant
+permissions
 personal
 phase
+picks
 pin
 ping
 pinned
@@ -454,6 +472,7 @@ qualified
 query
 queue
 queued
+ran
 random
 read
 readers
@@ -480,11 +499,13 @@ requests
 require
 required
 reset
+resource
 result
 results
 retag
 return
 returns
+reused
 review
 rewrite
 rfc
@@ -510,6 +531,7 @@ saturday
 say
 scalable
 scan
+schema
 score
 script
 scripted
@@ -546,6 +568,7 @@ slack
 small
 some
 something
+space
 speech
 spell
 sql
@@ -567,6 +590,7 @@ such
 summary
 sunday
 swagger
+switch
 sym
 sync
 table
@@ -622,6 +646,7 @@ typical
 ubuntu
 uncovered
 under
+union
 unit
 unplanned
 unreleased
@@ -673,22 +698,3 @@ yield
 you
 your
 zendesk
-authorization
-bearer
-collapse
-composite
-decision
-fingerprint
-gates
-glob
-newest
-resource
-reused
-space
-app
-carry
-switch
-never
-permissions
-gap
-ran
