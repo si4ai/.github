@@ -153,21 +153,28 @@ the ship. Starting with 0.8.23, each the-mill release adds a pre-release
 step before its fold into `main`:
 
 1. The release desk bumps the version on `release/X.Y.Z` to `X.Y.Zrc1`
-   and tags `vX.Y.Zrc1` on the release head. the-mill `release.yml`
-   reruns CI and publishes the rc to real PyPI through the same trusted
-   publishing path. An rc tag is accepted only from a commit on
-   `origin/release/X.Y.Z`; a final `vX.Y.Z` tag still needs `main`.
-2. PyPI does not list a pre-release as the latest version, and pip skips
+   (a PR onto the release branch).
+2. validator gives a Pass at that release-branch head. Every build
+   published to PyPI needs a validator Pass at its sha, an rc included;
+   an rc is not a fold into `main`, so it has its own Pass. Nothing is
+   tagged before it.
+3. The release desk tags `vX.Y.ZrcN` on the passed head. the-mill
+   `release.yml` reruns CI and publishes the rc to real PyPI through the
+   same trusted publishing path. An rc tag is accepted only from a commit
+   on `origin/release/X.Y.Z`; a final `vX.Y.Z` tag still needs `main`.
+   PyPI does not list a pre-release as the latest version, and pip skips
    pre-releases unless the version is pinned or `--pre` is passed.
-3. The pinned rc is installed on the normal the-mill hosts: the shared
+4. The pinned rc is installed on the normal the-mill hosts: the shared
    aws office, which everyone uses, and the dev wall host. There is no
    separate staging office.
-4. gardener dogfoods and measures the rc there. A bug is fixed on the
-   release branch and the next rc (`rc2`, `rc3`, ...) is published and
-   measured the same way. Using up version numbers is fine.
-5. Only after gardener confirms the rc post-PyPI do the final bump to
+5. gardener dogfoods and measures the rc there. A bug is fixed on the
+   release branch and the next rc (`rc2`, `rc3`, ...) goes through the
+   same sequence: bump, validator Pass at that head, tag, publish,
+   install, measure. Using up version numbers is fine.
+6. Only after gardener confirms the rc post-PyPI do the final bump to
    `X.Y.Z`, the validator Pass, the fold into `main` and the final ship
-   happen.
+   happen. The final `vX.Y.Z` tag reuses the Pass from the fold, so it
+   needs no second one.
 
 Every other product (repo-context-optimizer, md2xarticle and the rest)
 keeps its current flow, with no rc: gardener confirms from the
@@ -180,6 +187,9 @@ The validator Pass is pinned to a version label. Any merge into `main`
 needs that Pass, together with the Windows job. Prefer to do this once
 per release, on the release-branch fold. If a PR lands on `main` alone,
 it still needs both.
+The same Pass rule covers every build published to PyPI: a final tag
+reuses the fold Pass, and a pre-release tag (the-mill rcN) needs its own
+Pass at its head.
 
 ## Standard product pipeline
 
