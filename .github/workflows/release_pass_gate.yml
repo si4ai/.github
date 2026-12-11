@@ -1,0 +1,66 @@
+# Shared release gate, called by si4ai public repos from release.yml before
+# the PyPI publish. See tools/release_pass_gate.py and docs/release-pass-gate.md.
+#
+# Fails unless a Validator Pass (a `validator` success status created by
+# si4ai-validator[bot]) covers the tagged commit: a Pass on that exact sha,
+# or on an ancestor when every changed file is a changelog file or differs
+# only by the old release version replaced with the new one. Fails closed on
+# any API error, and a rate limit fails red with its reset time.
+#
+# The caller grants contents: read and statuses: read, runs it on a tag push
+# and lists it in the needs of publish_pypi. No secrets, nothing installed.
+# Pin the uses: line to a full commit sha of this repo.
+name: release_pass_gate
+
+on:
+  workflow_call:
+    inputs:
+      tag_sha:
+        description: "commit to gate (default: the sha the caller ran on)"
+        type: string
+        required: false
+        default: ""
+      version_files:
+        description: "auto, none, or space separated version files (pyproject.toml or a .py file with __version__)"
+        type: string
+        required: false
+        default: auto
+      max_candidates:
+        description: "how many ancestors to look back through for a Pass"
+        type: string
+        required: false
+        default: "100"
+
+permissions:
+  contents: read
+
+jobs:
+  release_pass_gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      # The caller's repo with full history, at the tagged commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # This repo at the exact commit the caller pinned in its uses: line.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG_SHA: ${{ inputs.tag_sha || github.sha }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          VERSION_FILES: ${{ inputs.version_files }}
+          MAX_CANDIDATES: ${{ inputs.max_candidates }}
+        run: python3 .si4ai-github/tools/release_pass_gate.py
