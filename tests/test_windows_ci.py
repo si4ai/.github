@@ -1,8 +1,13 @@
 """Windows fixtures run only on merges into main."""
 from __future__ import annotations
 
+import sys
 import unittest
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import gate_plan as gp  # noqa: E402
 
 CI = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
 
@@ -28,8 +33,10 @@ class WindowsOnMain(unittest.TestCase):
     def test_fixtures_windows_runs_only_when_base_is_main(self):
         job = _jobs()["fixtures_windows"]
         self.assertIn("runs-on: windows-latest", job)
-        self.assertIn("github.base_ref == 'main'", job)
-        self.assertIn("github.event.merge_group.base_ref == 'refs/heads/main'", job)
+        # The job runs exactly when the gate plans it, including the push to main.
+        self.assertIn("needs: select", job)
+        self.assertIn("if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'fixtures_windows')", job)
+        self.assertIn("fixtures_windows", gp.load_config(CI.parent.parent.parent).get("into_main", []))
         self.assertIn("python -m unittest discover -s tests -v", job)
         self.assertNotIn("continue-on-error", job)
 

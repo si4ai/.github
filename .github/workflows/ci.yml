@@ -83,11 +83,13 @@ jobs:
   # requires this check name. Card PRs and queue runs into release/**
   # skip this job. Linux fixtures catch functionality; Windows catches
   # platform issues only.
+  # Runs when the plan names it (ci/gate.toml into_main): a pull request or
+  # merge-queue entry into main, and the push to main after the merge. The
+  # gate judges the same plan, so a job-level rule of its own that leaves
+  # out the push made ci_gate red on every push to main.
   fixtures_windows:
-    if: >-
-      (github.event_name == 'pull_request' && github.base_ref == 'main') ||
-      (github.event_name == 'merge_group' &&
-      github.event.merge_group.base_ref == 'refs/heads/main')
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'fixtures_windows')
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
