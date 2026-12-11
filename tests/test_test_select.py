@@ -59,9 +59,18 @@ class JobLevelSkips(unittest.TestCase):
         self.assertIn("needs.select.result != 'success'", text)
 
     def test_validator_runs_only_on_merges_into_main(self):
-        text = (WORKFLOWS / "validator_self.yml").read_text(encoding="utf-8")
-        self.assertIn("github.base_ref == 'main'", text)
-        self.assertIn("github.event.merge_group.base_ref == 'refs/heads/main'", text)
+        # Card 1485: the validator job is in ci.yml; the plan leaves it out
+        # unless the base is main (ci/gate.toml into_main).
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')", text)
+        sys.path.insert(0, str(ROOT / "tools"))
+        import gate_plan
+        cfg = gate_plan.load_config(ROOT)
+        card = {"EVENT_NAME": "pull_request", "PR_BASE_REF": "release/0.2.3", "PR_HEAD_REF": "card/x"}
+        self.assertNotIn("validator", gate_plan.plan({}, card, cfg))
+        self.assertIn("validator", gate_plan.plan({}, dict(card, PR_BASE_REF="main"), cfg))
+        self.assertIn("validator", gate_plan.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"}, cfg))
+        self.assertNotIn("validator", gate_plan.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/release/0.2.3"}, cfg))
 
 
 if __name__ == "__main__":

@@ -59,6 +59,14 @@ class Plan(unittest.TestCase):
         self.assertNotIn("validator_checks", gp.plan({}, dict(fold, PR_HEAD_REF="card/x"), CFG))
         self.assertNotIn("validator_checks", gp.plan({}, PR, CFG))
 
+    def test_into_main_jobs_follow_the_base_of_a_pull_request_or_queue_entry(self) -> None:
+        cfg = {"into_main": ["fixtures_windows"]}
+        self.assertEqual(gp.plan({}, dict(PR, PR_BASE_REF="main"), cfg), ["fixtures_windows"])
+        self.assertEqual(gp.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"}, cfg), ["fixtures_windows"])
+        self.assertEqual(gp.plan({}, PR, cfg), [])
+        self.assertEqual(gp.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/release/9"}, cfg), [])
+        self.assertEqual(gp.plan({}, {"EVENT_NAME": "push", "PR_BASE_REF": "main"}, cfg), [])
+
     def test_an_unset_flag_plans_no_flagged_job(self) -> None:
         self.assertNotIn("pytest", gp.plan({"pytest": "false"}, PR, CFG))
 

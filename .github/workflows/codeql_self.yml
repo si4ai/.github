@@ -1,11 +1,9 @@
-# This repo's own CodeQL scan, called the way a caller repo does.
+# This repo's own CodeQL scan, called the way a caller repo does. Card 1485:
+# the pull request, queue and push runs are the codeql job in ci.yml; this
+# file keeps the weekly and manual runs.
 name: codeql
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-  merge_group:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
@@ -14,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   codeql:
