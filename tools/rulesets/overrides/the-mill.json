@@ -1,0 +1,54 @@
+{
+  "main": {
+    "why": "Main requires the-mill's own check list (not the shared validator + ci_gate pair) and keeps the admin-role pull-request bypass it has today. Moving main onto the template pair is a separate owner decision.",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "pull_request"
+      }
+    ],
+    "rules": {
+      "required_status_checks": {
+        "required_status_checks": [
+          {
+            "context": "build_pack",
+            "integration_id": 15368
+          },
+          {
+            "context": "check_pack",
+            "integration_id": 15368
+          },
+          {
+            "context": "mill_cli_smoke",
+            "integration_id": 15368
+          },
+          {
+            "context": "pytest_no_sql",
+            "integration_id": 15368
+          },
+          {
+            "context": "pytest_sql",
+            "integration_id": 15368
+          },
+          {
+            "context": "analyze / analyze (python)",
+            "integration_id": 15368
+          },
+          {
+            "context": "analyze / analyze (actions)",
+            "integration_id": 15368
+          },
+          {
+            "context": "validator",
+            "integration_id": 5431726
+          },
+          {
+            "context": "pytest_windows",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  }
+}

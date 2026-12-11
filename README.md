@@ -12,6 +12,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | `.github/workflows/validator_carry.yml` | Reusable check `validator_carry`: carries the Validator App's Pass to a commit with the same tree on the same pull request. See `docs/validator-carry.md`. |
 | `.github/workflows/release_pass_gate.yml` | Reusable gate before the PyPI publish: fails unless a Validator Pass covers the tagged commit, on that sha or on an ancestor with only changelog files and release version swaps changed. See `docs/release-pass-gate.md`. |
 | `.github/workflows/release_queue.yml` | Reusable per-release merge-queue ruleset: creates `merge queue release/X` when a release branch is created, deletes it after the release folds into main. Needs a GitHub App token (see `docs/release-queue.md`). |
+| `.github/workflows/rulesets_sync.yml`, `tools/rulesets/` | Shared repo rulesets: release, main and tag templates plus one override file per repo, applied by `tools/rulesets_sync.py` (dry run by default, never deletes). Needs the same GitHub App token as `release_queue.yml`. See `docs/rulesets-sync.md`. |
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
 | `.github/actions/reuse-pass`, `.github/actions/reuse-key` | Composite actions: skip a test job only when an identical run already passed (`tools/reuse_pass.py`). See `docs/reuse-pass.md`. |
 | `tools/` | The scripts the workflows run. |
