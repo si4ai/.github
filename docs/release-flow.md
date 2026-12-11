@@ -12,6 +12,11 @@ Before any work starts, name the release it will go in. Create that
 release branch (for example `release/X.Y.Z`). Every card merge goes onto
 that branch, not onto `main`.
 
+Push the branch first, then create its per-branch merge-queue ruleset.
+If the ruleset already exists, disable it, push the branch, then
+re-enable the ruleset. Creating or leaving the ruleset active first
+blocks the push.
+
 ## The branch-fold loop
 
 The validator does nothing in this loop. They are out until the very
@@ -24,16 +29,120 @@ end. CI is the gate: CI works better automated.
 - If a PR's merge order depends on another PR, keep it a draft.
 - If it has no merge-order dependency, let it auto-merge onto the release
   branch once CI passes.
+- Before arming auto-merge, read the target's ruleset and confirm it
+  requires the always-running checks. On a release branch, arm with
+  `gh pr merge N --auto` and no method flag, so the ruleset chooses the
+  merge method.
 - Folds onto the release branch are merge commits, no squash.
 
 When a bug or a miss gets through, fix the CI tests so they catch it next
 time. Do not add a review step back into the merge loop.
 
+## Runners
+
+GitHub-hosted runners are shared org-wide. On the free plan the org can
+run 20 jobs at once across all repos. Keep at most 7 runs per repo in
+flight, except temporarily when the human grants the whole pool.
+
+## The CI gate must not hold a runner
+
+Never use a polling gate that holds a runner. On 2026-12-04, 18 polling
+gates filled the org's concurrent-job limit, so the test jobs they were
+waiting on never got runners: a deadlock, with 80 runs queued.
+
+Each workflow ends with a `ci_gate_signal` job (`if: always()`,
+5-minute timeout) that runs `ci/ci_gate.py --once --publish-check`. The
+job starts only after the other jobs in that workflow have finished, and
+it must not wait on other workflows while it holds a runner.
+
+## Merge-queue batching
+
+Every merge-queue ruleset uses `grouping_strategy` ALLGREEN,
+`max_entries_to_merge` 4, `min_entries_to_merge` 1,
+`min_entries_to_merge_wait_minutes` 1, and `max_entries_to_build` 2.
+
+As of 2026-12-04 these values are live on the-mill (`main` and
+`release/0.8.20`) and repo-context-optimizer (`main` and the per-release
+queue rulesets, including `release/0.2.2`). They are planned, not yet
+applied, on si4ai/.github `main`.
+
+## Ordering the queue with rco (being built)
+
+Mill card 1477. Put non-overlapping PRs next to each other in the
+queue, and hold overlapping or dependent ones until the batch ahead
+lands. Each batch then runs the union of its PRs' selected tests. This
+is being built.
+
+## Per-language test selection (being built)
+
+A one-language change runs no other language's tests. Shared engine
+code selects languages by an engine-output fingerprint: only languages
+whose fingerprint changes run their tests. The full suite runs only at
+the Validator Pass on the fold. This is being built.
+
+## A rate limit fails red
+
+A GitHub API rate limit fails the gate red. The message must say it is
+a rate limit and give the reset time. Do not wait the limit out in the
+job. The fix is fewer API calls: slower polls if any remain, cached
+results for a finished run, and no one `gh run watch` process per open
+PR at the same time.
+
+## Windows tests and the Validator pass on main
+
+Any merge into `main`, whether a release-branch fold or anything else,
+runs the Windows test job and the Validator pass. A Windows failure
+blocks that merge. Card PRs and merge-queue runs into `release/**` skip
+Windows.
+
+Linux tests catch functionality. Windows catches only platform issues:
+paths and drive letters, case-insensitive compares, CRLF line endings,
+file locking on delete or rename, the default cp1252 encoding, and
+differences in processes and shell quoting.
+
+Prefer landing PRs, Dependabot included, through the release-branch
+fold rather than straight into `main`. This is a preference, not a
+`dependabot.yml` rule.
+
+repo-context-optimizer added the Windows job in commit `4a3110d` on
+2026-12-03 (card 1225), as an advisory job. On merges into `main` the
+job is a block, not advisory.
+
+On md2xarticle, the Validator pass is done by the `grok-bot` desk.
+
+### Adoption
+
+| Repo | Windows job | Notes |
+| :--- | :--- | :--- |
+| si4ai/.github | being added | A Windows job that runs only on merges into `main`, and blocks them. |
+| si4ai/the-mill | being added | A Windows job that runs only on merges into `main`, and blocks them. |
+| si4ai/repo-context-optimizer | yes (`pytest_windows`) | The CI change that limits the job to `main` and makes it blocking is being built separately. |
+| si4ai/md2xarticle | yes (`pytest_windows` and `package_windows`) | Windows runs only when the PR or merge-group base is `main`, and a failure blocks that merge. The required check names stay `pytest (windows-latest, ...)` and `package (windows-latest, 3.11)`. The release ruleset no longer requires the Windows checks. The Validator pass is done by the `grok-bot` desk. |
+| si4ai/grokbot-wake-relay | being added | A Windows job that runs only on merges into `main`, and blocks them. |
+
+A repo that already requires the Windows check names on `release/**`
+must drop those names from the release ruleset before Windows is
+skipped there. Do not skip the job while the ruleset still requires it.
+si4ai/md2xarticle's release ruleset has already dropped those names.
+
+## Dependabot PRs
+
+A workflow rerun keeps the original event payload, so `pr_text` and
+`check_pack` re-read the old PR text. Push a fresh commit to retrigger
+those checks on the current text. When a lock file bump lands, check
+that it does not drop setuptools or pip.
+
+Prefer to retarget Dependabot PRs onto the open release branch so they
+land with the fold, rather than opening them straight to `main`.
+
+## Mill seat invites
+
+Seat invites for mill desks use the project roster (`the-mill`), not
+the Office roster.
+
 ## One validator Pass, then fold into main
 
-The validator Pass is pinned to a version label. Before the release
-branch folds into `main`, the entire release branch needs that Pass.
-It is done once. Then the release branch folds into `main`.
-
-One Pass per release, not one per PR, is what keeps the flow token
-efficient.
+The validator Pass is pinned to a version label. Any merge into `main`
+needs that Pass, together with the Windows job. Prefer to do this once
+per release, on the release-branch fold. If a PR lands on `main` alone,
+it still needs both.
