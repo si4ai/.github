@@ -175,6 +175,7 @@ docs
 doctrine
 document
 documentation
+dogfooding
 done
 downloads
 drop
@@ -455,6 +456,7 @@ placeholder
 plain
 plan
 plans
+planning
 planted
 playwright
 poll
@@ -522,6 +524,7 @@ return
 returns
 reused
 review
+reviewing
 rewrite
 rfc
 right
@@ -621,6 +624,7 @@ task
 teachings
 test
 tests
+testing
 text
 than
 that
@@ -687,6 +691,7 @@ view
 visa
 voice
 wait
+wall
 want
 warm
 wave
