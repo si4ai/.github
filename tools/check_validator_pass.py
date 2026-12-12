@@ -8,11 +8,15 @@ and a read-only GITHUB_TOKEN (statuses and pull requests read).
 
 merge_group: the PR being merged is the pr-N in the queue branch name.
 It requires the latest `validator` commit status on that PR's head sha to
-be success. Anything else, or no pr-N in the queue branch, fails. The
-"(#N)" squash subjects between the base and the queued head are other
-PRs already merged, such as card PRs merged onto a release branch before
-its fold; card PRs onto a release branch need no Validator review, so
-those are reported and never fail the check (card 1567).
+be success. Anything else, or no pr-N in the queue branch, fails. Each
+other PR named by a "(#N)" squash subject between the base and the queued
+head is read once (the same pull request response gives its head sha and
+its base). It is required too only when its base is the queue's target
+branch (main for a fold), as for another PR into main in the same queue
+entry. A PR whose base is another branch, such as a card PR merged onto a
+release branch before its fold, needs no Validator review, so it is
+reported and never fails the check (card 1567). A GitHub API rate limit
+fails the check with a message that says so and gives the reset time.
 
 Only statuses the Validator GitHub App posted count (#811, F111): creator
 login exactly VALIDATOR_LOGIN and creator type exactly VALIDATOR_TYPE
@@ -34,6 +38,8 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from typing import Callable
 
@@ -57,8 +63,40 @@ def http_fetch(path: str) -> object:
         "Authorization": "Bearer " + os.environ.get("GITHUB_TOKEN", ""),
         "X-GitHub-Api-Version": "2022-11-28",
     })
-    with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (fixed https host)
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (fixed https host)
+            return json.load(r)
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", "replace").lower()
+        except Exception:  # noqa: BLE001 - the body is only for the log
+            pass
+        headers = exc.headers or {}
+        limited = exc.code == 429 or (exc.code == 403 and (
+            str(headers.get("x-ratelimit-remaining", "")).strip() == "0"
+            or bool(headers.get("retry-after")) or "rate limit" in body))
+        if limited:
+            raise RateLimited("GitHub API rate limit, %s (status %d)"
+                              % (reset_text(headers), exc.code)) from exc
+        raise
+
+
+class RateLimited(Exception):
+    """A GitHub API rate limit; the message carries the reset time."""
+
+
+def reset_text(headers, now=time.time) -> str:
+    """'resets at HH:MM:SS UTC (in Ns)', from x-ratelimit-reset or retry-after."""
+    reset = str(headers.get("x-ratelimit-reset") or "").strip()
+    after = str(headers.get("retry-after") or "").strip()
+    try:
+        at = float(reset) if reset else (now() + float(after) if after else None)
+    except ValueError:
+        at = None
+    if at is None:
+        return "no reset time sent"
+    return "resets at %s UTC (in %ds)" % (time.strftime("%H:%M:%S", time.gmtime(at)), max(0, int(at - now())))
 
 
 def queue_pr(event: dict) -> int | None:
@@ -66,6 +104,17 @@ def queue_pr(event: dict) -> int | None:
     mg = event.get("merge_group") or {}
     m = QUEUE_REF_RE.match(str(mg.get("head_ref", "")))
     return int(m.group(1)) if m else None
+
+
+def queue_target(event: dict) -> str:
+    """The branch this queue entry merges into: merge_group.base_ref, else the
+    branch named in the queue branch gh-readonly-queue/<branch>/pr-N-<sha>."""
+    mg = event.get("merge_group") or {}
+    ref = str(mg.get("base_ref", ""))
+    if ref:
+        return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+    m = re.match(r"^(?:refs/heads/)?gh-readonly-queue/(.+)/pr-\d+-[0-9a-f]{40}$", str(mg.get("head_ref", "")))
+    return m.group(1) if m else ""
 
 
 def subject_prs(event: dict, repo: str, fetch: Fetch) -> list[int]:
@@ -84,10 +133,19 @@ def subject_prs(event: dict, repo: str, fetch: Fetch) -> list[int]:
     return sorted(nums)
 
 
+def pr_info(repo: str, n: int, fetch: Fetch, cache: dict[int, tuple[str, str]]) -> tuple[str, str]:
+    """(head sha, base branch) of PR n from one pulls call, cached per run."""
+    if n not in cache:
+        pr = fetch(f"/repos/{repo}/pulls/{n}")
+        pr = pr if isinstance(pr, dict) else {}
+        sha = str((pr.get("head") or {}).get("sha", ""))
+        base = str((pr.get("base") or {}).get("ref", ""))
+        cache[n] = (sha if re.fullmatch(r"[0-9a-f]{40}", sha) else "", base)
+    return cache[n]
+
+
 def pr_head(repo: str, n: int, fetch: Fetch) -> str:
-    pr = fetch(f"/repos/{repo}/pulls/{n}")
-    sha = str(((pr or {}).get("head") or {}).get("sha", "")) if isinstance(pr, dict) else ""
-    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+    return pr_info(repo, n, fetch, {})[0]
 
 
 def validator_state(repo: str, sha: str, fetch: Fetch) -> str:
@@ -143,23 +201,38 @@ def run(event_name: str, event: dict, repo: str, fetch: Fetch, out=print,
         if n is None:
             out("FAIL: no pr-N in this merge queue branch name (failing closed)")
             return 1
-        sha = pr_head(repo, n, fetch)
-        if not sha:
-            out(f"FAIL: PR #{n}: head sha not readable")
-            ok = False
-        else:
-            state = validator_state(repo, sha, fetch)
-            ok = state == "success"
-            out(f"{'OK' if ok else 'FAIL'}: PR #{n} head {sha[:12]}: {CONTEXT} {state}")
-        for m in subject_prs(event, repo, fetch):
-            if m == n:
-                continue
-            msha = pr_head(repo, m, fetch)
-            mstate = validator_state(repo, msha, fetch) if msha else "head sha not readable"
-            out(f"REPORT: PR #{m} head {msha[:12] or '?'}: {CONTEXT} {mstate} "
-                "(already merged; report only)")
-        if not ok:
-            out(f"Validator has not passed PR #{n}, the PR this entry merges; it leaves the queue.")
+        cache: dict[int, tuple[str, str]] = {}
+        target = queue_target(event)
+        try:
+            sha, _base = pr_info(repo, n, fetch, cache)
+            if not sha:
+                out(f"FAIL: PR #{n}: head sha not readable")
+                ok = False
+            else:
+                state = validator_state(repo, sha, fetch)
+                ok = state == "success"
+                out(f"{'OK' if ok else 'FAIL'}: PR #{n} head {sha[:12]}: {CONTEXT} {state}")
+            bad = 0
+            for m in subject_prs(event, repo, fetch):
+                if m == n:
+                    continue
+                msha, mbase = pr_info(repo, m, fetch, cache)
+                if target and mbase and mbase != target:
+                    out(f"REPORT: PR #{m} base {mbase} is not {target}: not required "
+                        "(card PRs onto a release branch need no Validator review)")
+                    continue
+                # base is the target, or a base that could not be read: require the Pass
+                mstate = validator_state(repo, msha, fetch) if msha else "head sha not readable"
+                mok = mstate == "success"
+                out(f"{'OK' if mok else 'FAIL'}: PR #{m} head {msha[:12] or '?'}: {CONTEXT} {mstate} "
+                    f"(base {mbase or '?'})")
+                bad += 0 if mok else 1
+        except RateLimited as exc:
+            out(f"FAIL: {exc}; failing red, not waiting")
+            return 1
+        if not ok or bad:
+            out(f"Validator has not passed PR #{n}, the PR this entry merges, or another PR "
+                f"into {target or 'its target'} in this entry; it leaves the queue.")
             return 1
         return 0
     if event_name == "pull_request":
@@ -185,7 +258,11 @@ def main() -> int:
         return 2
     with open(path, encoding="utf-8") as f:
         event = json.load(f)
-    return run(os.environ.get("GITHUB_EVENT_NAME", ""), event, repo, http_fetch, summary=append_step_summary)
+    try:
+        return run(os.environ.get("GITHUB_EVENT_NAME", ""), event, repo, http_fetch, summary=append_step_summary)
+    except RateLimited as exc:
+        print(f"FAIL: {exc}; failing red, not waiting")
+        return 1
 
 
 if __name__ == "__main__":

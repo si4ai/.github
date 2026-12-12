@@ -8,11 +8,14 @@ counts as neither pass nor fail.
 
 - merge_group: passes only when the PR named by the queue branch's
   pr-N, the PR being merged, has a `validator` success on its head sha.
-  No pr-N in the queue branch fails closed. The "(#N)" squash subjects
-  in the entry are PRs already merged, such as card PRs merged onto a
-  release branch before its fold into main; card PRs onto a release
-  branch need no Validator review, so they are reported and never fail
-  the check (card 1567).
+  No pr-N in the queue branch fails closed. Each other PR named by a
+  "(#N)" squash subject in the entry is read once, and is required too
+  only when its base is the queue's target branch (main for a fold), as
+  for another PR into main in the same entry. A PR whose base is another
+  branch, such as a card PR merged onto a release branch before its fold
+  into main, needs no Validator review, so it is reported and never fails
+  the check (card 1567). A GitHub API rate limit fails the check red,
+  and the message says it is a rate limit and when it resets.
 - pull_request: reports WAITING or REPORT and passes, so a PR can wait
   for its verdict without a red check.
 
