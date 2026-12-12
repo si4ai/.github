@@ -200,6 +200,28 @@ class Shim(unittest.TestCase):
         git(self.repo, "add", "ok.txt")
         self.assertEqual(self.run_shim(env=env).returncode, 0)
 
+    def test_a_real_commit_on_a_cold_cache_fills_the_cache_and_commits(self) -> None:
+        # git commit exports a relative GIT_INDEX_FILE (.git/index); the shim's
+        # checkout must not resolve it against its own temporary work tree.
+        shutil.copytree(TOOLS, self.shared / "tools", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.sha = commit_all(self.shared, "real tools")
+        self.write_pin(PIN_LINE.format(sha=self.sha))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "pin", "--no-verify")
+        git(self.repo, "config", "core.hooksPath", ".githooks")
+        cache = self.repo / ".git" / "si4ai-shared"
+        shutil.rmtree(cache, ignore_errors=True)
+        (self.repo / "ok.txt").write_text("all clear here\n", encoding="utf-8")
+        git(self.repo, "add", "ok.txt")
+        env = dict(os.environ, SI4AI_SHARED_SOURCE=str(self.shared), PYTHONDONTWRITEBYTECODE="1")
+        res = subprocess.run(["git", "commit", "-q", "-m", "cold cache"], cwd=self.repo,
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("failing closed", res.stderr)
+        self.assertTrue((cache / self.sha / "tools" / "hook.py").is_file())
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%s").stdout.strip(), "cold cache")
+
 
 if __name__ == "__main__":
     unittest.main()
