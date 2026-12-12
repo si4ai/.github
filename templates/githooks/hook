@@ -30,9 +30,13 @@ if [ ! -f "$cache/tools/hook.py" ]; then
   tmp="$gitdir/si4ai-shared/.fetch.$$"
   rm -rf "$tmp"
   mkdir -p "$tmp/tree" || exit 1
-  if ! { git init -q --bare "$tmp/repo.git" \
+  # Inside git commit, git sets GIT_INDEX_FILE (relative, .git/index, for a
+  # plain commit). Left set, the checkout below resolves it against its own
+  # work tree and fails on index.lock, so these calls run without it.
+  if ! ( unset GIT_INDEX_FILE
+      git init -q --bare "$tmp/repo.git" \
       && git --git-dir="$tmp/repo.git" fetch -q --depth 1 "$src" "$pin" \
-      && git --git-dir="$tmp/repo.git" --work-tree="$tmp/tree" checkout -q FETCH_HEAD -- tools; } >/dev/null 2>&1; then
+      && git --git-dir="$tmp/repo.git" --work-tree="$tmp/tree" checkout -q FETCH_HEAD -- tools; ) >/dev/null 2>&1; then
     rm -rf "$tmp"
     echo "$name: cannot fetch si4ai/.github $pin (offline?); failing closed. Bypass with --no-verify; CI still runs every rule." >&2
     exit 1
