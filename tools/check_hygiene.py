@@ -337,11 +337,60 @@ def _ipv6_allowed(token: str, extra: tuple[str, ...] = ()) -> bool:
     return bool(ip in _DOC_V6)
 
 
+
+# Four-part dotted numbers that cite something other than a host: a spec
+# section, a version, or an OID. A match in network context is never excused.
+_SPEC_CITE_RE = re.compile(
+    r"(?i)\b(?:RFC\s*\d+|sections?|clauses?|ISO|IEEE|FIPS|NIST|OIDs?)\b"
+)
+_VERSION_BEFORE_RE = re.compile(
+    r"(?i)(?:(?<![A-Za-z0-9_])v|(?<![A-Za-z0-9_])(?:version|ver|release|build)\s*|(?:==|>=|<=|~=|!=)\s*)$"
+)
+_NET_BEFORE_RE = re.compile(
+    r"(?i)(?:://|(?<![A-Za-z0-9_])(?:ssh|scp|ping|telnet|nc)\s+|(?<![A-Za-z0-9_])(?:host|hostname|addr|address|ip|server)\s*[=:]\s*)$"
+)
+_PORT_AFTER_RE = re.compile(r"^:\d")
+_CIDR_AFTER_RE = re.compile(r"^/\d{1,2}(?![\d.])")
+
+
+def _ipv4_citation_context(text: str, start: int, end: int) -> bool:
+    """True when the IPv4-shaped match text[start:end] is a non-IP citation.
+
+    A dotted number that is part of a longer dotted chain (an OID such as
+    five or more parts) is not an address. Otherwise a match in network
+    context (after ://, before :port, after ssh or host=, or a CIDR /NN
+    suffix) is always an address. Otherwise it is a citation when a version
+    marker sits right before it, or when a spec or OID keyword comes earlier
+    on the same line (so slash or comma pairs after RFC N are covered too).
+    """
+    if start >= 2 and text[start - 1] == "." and text[start - 2].isdigit():
+        return True
+    if end + 1 < len(text) and text[end] == "." and text[end + 1].isdigit():
+        return True
+    line_start = text.rfind("\n", 0, start) + 1
+    before = text[line_start:start]
+    after = text[end:]
+    nl = after.find("\n")
+    if nl >= 0:
+        after = after[:nl]
+    if (
+        _NET_BEFORE_RE.search(before)
+        or _PORT_AFTER_RE.match(after)
+        or _CIDR_AFTER_RE.match(after)
+    ):
+        return False
+    if _VERSION_BEFORE_RE.search(before):
+        return True
+    return bool(_SPEC_CITE_RE.search(before))
+
+
 def text_has_forbidden_address(text: str, extra: tuple[str, ...] = ()) -> bool:
     if not text:
         return False
     for match in _IPV4_RE.finditer(text):
         if not _ipv4_allowed(match.group(1), extra):
+            if _ipv4_citation_context(text, match.start(1), match.end(1)):
+                continue
             return True
     for match in _IPV6_RE.finditer(text):
         if not _ipv6_allowed(match.group(1), extra):

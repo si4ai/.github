@@ -199,7 +199,7 @@ class Tree(unittest.TestCase):
     def test_addresses_in_config_are_allowed(self) -> None:
         addr = "0.18." + "0.1"
         (self.root / "docs" / "note.md").write_text(
-            "pin quickjs-ng==" + addr + " here\n", encoding="utf-8"
+            "pin quickjs-ng " + addr + " here\n", encoding="utf-8"
         )
         res = run_tool(self.root, "--tree", "--json", "--strict")
         self.assertIn("non-documentation address", res.stdout)
