@@ -1,0 +1,819 @@
+#!/usr/bin/env python3
+"""Shared deterministic GitHub/CI/pass/tag/branch phases for releases.
+
+Parameterized by --repo so every repository uses one script for the
+shared release steps while host-specific install, database, and skill
+steps stay in each repository's own tools/.
+
+Subcommands:
+  preflight         Reset persistent checkout, hash release doc, confirm
+                    release branch and merge-queue ruleset.
+  bump-pr           Check version consistency on bump branch, optionally
+                    run build/check_pack/smoke, open bump PR and arm
+                    auto-merge.
+  fold-pr           Open fold PR from release branch into main and
+                    summarize CI checks.
+  wait-pass         Check or poll for validator success status on SHA.
+  enqueue           Verify validator pass on fold PR head and enqueue.
+  tag               Verify validator pass, create and push annotated tag.
+  wait-pypi         Check or poll release.yml and PyPI artifact digests.
+  cut-next-release  Create and push next release branch, confirm ruleset.
+  announce          Mark mill cards shipped and send release mill mail.
+
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shlex
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable
+
+import workflow_common as wc
+
+DEFAULT_VALIDATOR_LOGIN = "si4ai-validator[bot]"
+RELEASE_DOC_CANDIDATES = ("docs/release-flow.md", "BUILD.md", "RELEASE.md")
+
+
+def _workdir_and_logs(args: argparse.Namespace, label: str) -> tuple[Path, Path]:
+    workdir = Path(args.workdir) if args.workdir else wc.default_workdir("rel", args.repo, label)
+    logs_dir = workdir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    return workdir, logs_dir
+
+
+def _find_release_ruleset(
+    repo: str,
+    branch: str,
+    *,
+    logs_dir: Path,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any] | None:
+    rulesets = wc.gh_api_json(
+        f"repos/{repo}/rulesets",
+        runner=runner,
+        log_path=logs_dir / "rulesets.json",
+    )
+    expected_name = f"merge queue {branch}"
+    for rs in rulesets or []:
+        if isinstance(rs, dict) and rs.get("name") == expected_name:
+            return rs
+    return None
+
+
+def _check_validator_pass(
+    repo: str,
+    sha: str,
+    *,
+    validator_login: str = DEFAULT_VALIDATOR_LOGIN,
+    context: str = "validator",
+    logs_dir: Path | None = None,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    statuses = wc.gh_api_json(
+        f"repos/{repo}/commits/{sha}/statuses",
+        runner=runner,
+        log_path=(logs_dir / "statuses.json") if logs_dir else None,
+    )
+    matches = wc.find_existing_statuses(statuses or [], context=context)
+    trusted = [
+        s
+        for s in matches
+        if not validator_login
+        or str((s.get("creator") or {}).get("login") or "") == validator_login
+    ]
+    if not trusted:
+        return {"state": "pending", "status": None, "matches": len(matches)}
+    latest = trusted[0]
+    return {
+        "state": str(latest.get("state") or "pending"),
+        "status": latest,
+        "matches": len(trusted),
+    }
+
+
+def cmd_preflight(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    branch = args.release_branch or (f"release/{args.version}" if args.version else "main")
+    workdir, logs_dir = _workdir_and_logs(args, args.version or branch)
+    repo_dir = wc.ensure_clean_checkout(
+        args.repo,
+        workdir / "repo",
+        f"origin/{branch}",
+        logs_dir=logs_dir,
+        runner=runner,
+    )
+    status_proc = runner(
+        ["git", "-C", str(repo_dir), "status", "--porcelain"],
+        log_path=logs_dir / "preflight-status.log",
+        check=True,
+    )
+    if status_proc.stdout.strip():
+        raise wc.WorkflowError("working tree is dirty after clean reset")
+
+    doc_info: dict[str, Any] = {"found": False, "path": "", "sha256": ""}
+    for candidate in RELEASE_DOC_CANDIDATES:
+        p = repo_dir / candidate
+        if p.is_file():
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+            doc_info = {"found": True, "path": candidate, "sha256": digest}
+            break
+
+    head_proc = runner(
+        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        log_path=logs_dir / "preflight-head.log",
+        check=True,
+    )
+    head_sha = head_proc.stdout.strip()
+    ruleset = _find_release_ruleset(args.repo, branch, logs_dir=logs_dir, runner=runner)
+    ver = wc.check_version_consistency(repo_dir)
+    return {
+        "subcommand": "preflight",
+        "repo": args.repo,
+        "release_branch": branch,
+        "head_sha": head_sha,
+        "repo_dir": str(repo_dir),
+        "logs_dir": str(logs_dir),
+        "clean": True,
+        "release_doc": doc_info,
+        "ruleset_present": ruleset is not None,
+        "ruleset_id": ruleset.get("id") if ruleset else None,
+        "version": ver,
+    }
+
+
+def cmd_bump_pr(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    if not args.version or not args.release_branch:
+        raise wc.WorkflowError("bump-pr requires --version and --release-branch")
+    workdir, logs_dir = _workdir_and_logs(args, args.version)
+    repo_dir = wc.ensure_clean_checkout(
+        args.repo,
+        workdir / "repo",
+        f"origin/{args.release_branch}",
+        logs_dir=logs_dir,
+        runner=runner,
+    )
+    bump_branch = args.bump_branch or f"bump/{args.version}"
+    ver = wc.check_version_consistency(repo_dir)
+
+    extra_checks: list[dict[str, Any]] = []
+    for label, cmd_str in (
+        ("build", args.build_cmd),
+        ("check_pack", args.check_pack_cmd),
+        ("smoke", args.smoke_cmd),
+    ):
+        if not cmd_str:
+            continue
+        if args.dry_run:
+            extra_checks.append({"name": label, "dry_run": True, "cmd": cmd_str})
+        else:
+            proc = runner(
+                shlex.split(cmd_str),
+                cwd=repo_dir,
+                log_path=logs_dir / f"bump-{label}.log",
+                check=True,
+            )
+            extra_checks.append({"name": label, "exit_code": proc.returncode})
+
+    title = args.title or f"release: bump version to {args.version}"
+    body = args.body or f"Bump version to {args.version} on {args.release_branch}."
+    pr_url = ""
+    if not args.dry_run:
+        runner(
+            ["git", "-C", str(repo_dir), "push", "-u", "origin", f"HEAD:refs/heads/{bump_branch}"],
+            log_path=logs_dir / "bump-push.log",
+            check=True,
+        )
+        pr_proc = runner(
+            [
+                "gh",
+                "pr",
+                "create",
+                "--repo",
+                args.repo,
+                "--base",
+                args.release_branch,
+                "--head",
+                bump_branch,
+                "--title",
+                title,
+                "--body",
+                body,
+            ],
+            log_path=logs_dir / "bump-pr-create.log",
+            check=True,
+        )
+        pr_url = pr_proc.stdout.strip().splitlines()[-1] if pr_proc.stdout.strip() else ""
+        if args.auto_merge and pr_url:
+            runner(
+                ["gh", "pr", "merge", pr_url, "--repo", args.repo, "--auto", "--squash"],
+                log_path=logs_dir / "bump-pr-automerge.log",
+                check=True,
+            )
+
+    return {
+        "subcommand": "bump-pr",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "version": args.version,
+        "release_branch": args.release_branch,
+        "bump_branch": bump_branch,
+        "version_check": ver,
+        "checks": extra_checks,
+        "pr_url": pr_url,
+        "logs_dir": str(logs_dir),
+    }
+
+
+def cmd_fold_pr(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    if not args.release_branch:
+        raise wc.WorkflowError("fold-pr requires --release-branch")
+    workdir, logs_dir = _workdir_and_logs(args, args.version or args.release_branch)
+    commit = wc.gh_api_json(
+        f"repos/{args.repo}/commits/{args.release_branch}",
+        runner=runner,
+        log_path=logs_dir / "fold-head.json",
+    )
+    head_sha = str(commit["sha"])
+    if args.sha and not head_sha.lower().startswith(args.sha.lower()):
+        raise wc.WorkflowError(
+            f"release branch {args.release_branch} head mismatch: expected {args.sha}, got {head_sha}"
+        )
+
+    title = args.title or f"release: fold {args.release_branch} into {args.base}"
+    body = ""
+    if args.body_file:
+        body = Path(args.body_file).read_text(encoding="utf-8", errors="replace")
+    else:
+        body = f"Fold {args.release_branch} ({head_sha[:12]}) into {args.base}."
+
+    pr_url = ""
+    if not args.dry_run:
+        proc = runner(
+            [
+                "gh",
+                "pr",
+                "create",
+                "--repo",
+                args.repo,
+                "--base",
+                args.base,
+                "--head",
+                args.release_branch,
+                "--title",
+                title,
+                "--body",
+                body,
+            ],
+            log_path=logs_dir / "fold-pr-create.log",
+            check=True,
+        )
+        pr_url = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
+
+    checks_payload = wc.gh_api_json(
+        f"repos/{args.repo}/commits/{head_sha}/check-runs?per_page=100",
+        runner=runner,
+        log_path=logs_dir / "fold-check-runs.json",
+    )
+    ci_summary = wc.summarize_check_runs(
+        (checks_payload or {}).get("check_runs", []) if isinstance(checks_payload, dict) else []
+    )
+    return {
+        "subcommand": "fold-pr",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "release_branch": args.release_branch,
+        "base": args.base,
+        "head_sha": head_sha,
+        "pr_url": pr_url,
+        "ci": ci_summary,
+        "logs_dir": str(logs_dir),
+    }
+
+
+def cmd_wait_pass(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    if not args.sha or not wc.SHA_RE.match(args.sha):
+        raise wc.WorkflowError("wait-pass requires a 40-char --sha")
+    _, logs_dir = _workdir_and_logs(args, args.sha[:12])
+    deadline = time.monotonic() + max(0, args.timeout)
+    while True:
+        res = _check_validator_pass(
+            args.repo,
+            args.sha,
+            validator_login=args.validator_login,
+            logs_dir=logs_dir,
+            runner=runner,
+        )
+        state = res["state"]
+        if state == "success":
+            st = res["status"] or {}
+            return {
+                "subcommand": "wait-pass",
+                "repo": args.repo,
+                "sha": args.sha,
+                "state": "success",
+                "status_id": st.get("id"),
+                "description": st.get("description", ""),
+            }
+        if state in ("failure", "error"):
+            st = res["status"] or {}
+            raise wc.WorkflowError(
+                f"validator status on {args.sha[:12]} is {state}: {st.get('description', '')}",
+                exit_code=1,
+            )
+        if time.monotonic() >= deadline or args.timeout <= 0:
+            raise wc.WorkflowError(
+                f"no validator success status yet on {args.sha[:12]} (state={state})",
+                exit_code=3,
+            )
+        sleep_fn(args.poll_interval)
+
+
+def cmd_enqueue(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    if not args.pr:
+        raise wc.WorkflowError("enqueue requires --pr NUM")
+    _, logs_dir = _workdir_and_logs(args, f"pr-{args.pr}")
+    pr_data = wc.gh_api_json(
+        f"repos/{args.repo}/pulls/{args.pr}",
+        runner=runner,
+        log_path=logs_dir / "enqueue-pr.json",
+    )
+    head_sha = str(pr_data["head"]["sha"])
+    if args.sha and head_sha.lower() != args.sha.lower():
+        raise wc.WorkflowError(
+            f"PR #{args.pr} head mismatch: expected {args.sha}, got {head_sha}"
+        )
+    pass_info = _check_validator_pass(
+        args.repo,
+        head_sha,
+        validator_login=args.validator_login,
+        logs_dir=logs_dir,
+        runner=runner,
+    )
+    if pass_info["state"] != "success":
+        raise wc.WorkflowError(
+            f"refusing to enqueue PR #{args.pr}: validator status on {head_sha[:12]} is {pass_info['state']}",
+            exit_code=2,
+        )
+    enqueued = False
+    if not args.dry_run:
+        runner(
+            ["gh", "pr", "merge", str(args.pr), "--repo", args.repo, "--auto", "--merge"],
+            log_path=logs_dir / "enqueue-merge.log",
+            check=True,
+        )
+        enqueued = True
+    return {
+        "subcommand": "enqueue",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "pr": args.pr,
+        "head_sha": head_sha,
+        "validator_status_id": (pass_info["status"] or {}).get("id"),
+        "enqueued": enqueued,
+        "logs_dir": str(logs_dir),
+    }
+
+
+def cmd_tag(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    if not args.version or not args.sha or not wc.SHA_RE.match(args.sha):
+        raise wc.WorkflowError("tag requires --version and a 40-char --sha")
+    workdir, logs_dir = _workdir_and_logs(args, args.version)
+    pass_sha = args.pass_sha or args.sha
+    pass_info = _check_validator_pass(
+        args.repo,
+        pass_sha,
+        validator_login=args.validator_login,
+        logs_dir=logs_dir,
+        runner=runner,
+    )
+    if pass_info["state"] != "success":
+        raise wc.WorkflowError(
+            f"refusing to tag v{args.version}: validator status on {pass_sha[:12]} is {pass_info['state']}",
+            exit_code=2,
+        )
+    tag_name = args.version if args.version.startswith("v") else f"v{args.version}"
+    tag_msg = args.message or f"Release {tag_name}"
+    pushed = False
+    if not args.dry_run:
+        repo_dir = wc.ensure_clean_checkout(
+            args.repo,
+            workdir / "repo",
+            args.sha,
+            logs_dir=logs_dir,
+            runner=runner,
+        )
+        runner(
+            ["git", "-C", str(repo_dir), "tag", "-a", tag_name, args.sha, "-m", tag_msg],
+            log_path=logs_dir / "git-tag.log",
+            check=True,
+        )
+        runner(
+            ["git", "-C", str(repo_dir), "push", "origin", f"refs/tags/{tag_name}"],
+            log_path=logs_dir / "git-push-tag.log",
+            check=True,
+        )
+        pushed = True
+    return {
+        "subcommand": "tag",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "tag": tag_name,
+        "sha": args.sha,
+        "pass_sha": pass_sha,
+        "validator_status_id": (pass_info["status"] or {}).get("id"),
+        "pushed": pushed,
+        "logs_dir": str(logs_dir),
+    }
+
+
+def _fetch_pypi_json(package: str, version: str) -> dict[str, Any] | None:
+    url = f"https://pypi.org/pypi/{package}/{version}/json"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise wc.WorkflowError(f"PyPI query failed ({exc.code}): {url}") from exc
+    except urllib.error.URLError as exc:
+        raise wc.WorkflowError(f"PyPI query failed: {exc}") from exc
+
+
+def cmd_wait_pypi(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+    pypi_fetcher: Callable[[str, str], dict[str, Any] | None] = _fetch_pypi_json,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    if not args.version:
+        raise wc.WorkflowError("wait-pypi requires --version")
+    package = args.package or args.repo.split("/")[-1]
+    tag_name = args.version if args.version.startswith("v") else f"v{args.version}"
+    _, logs_dir = _workdir_and_logs(args, args.version)
+
+    deadline = time.monotonic() + max(0, args.timeout)
+    run_info: dict[str, Any] = {}
+    while True:
+        runs_payload = wc.gh_api_json(
+            f"repos/{args.repo}/actions/workflows/{args.workflow}/runs?per_page=10",
+            runner=runner,
+            log_path=logs_dir / "release-runs.json",
+        )
+        runs = (runs_payload or {}).get("workflow_runs", []) if isinstance(runs_payload, dict) else []
+        matched = next(
+            (r for r in runs if isinstance(r, dict) and r.get("head_branch") == tag_name),
+            None,
+        )
+        if matched:
+            run_info = {
+                "id": matched.get("id"),
+                "status": matched.get("status"),
+                "conclusion": matched.get("conclusion"),
+                "html_url": matched.get("html_url"),
+            }
+            if matched.get("status") == "completed" and matched.get("conclusion") != "success":
+                raise wc.WorkflowError(
+                    f"{args.workflow} run {matched.get('id')} finished with {matched.get('conclusion')}"
+                )
+        pypi_data = pypi_fetcher(package, args.version.lstrip("v"))
+        if pypi_data is not None and (not matched or matched.get("conclusion") == "success"):
+            digests = {
+                u.get("packagetype", "file"): {
+                    "filename": u.get("filename"),
+                    "sha256": (u.get("digests") or {}).get("sha256"),
+                }
+                for u in (pypi_data.get("urls") or [])
+                if isinstance(u, dict)
+            }
+            return {
+                "subcommand": "wait-pypi",
+                "repo": args.repo,
+                "package": package,
+                "version": args.version.lstrip("v"),
+                "workflow_run": run_info,
+                "pypi_url": f"https://pypi.org/project/{package}/{args.version.lstrip('v')}/",
+                "artifacts": digests,
+            }
+        if time.monotonic() >= deadline or args.timeout <= 0:
+            raise wc.WorkflowError(
+                f"{package}=={args.version} not ready on PyPI (workflow={run_info})",
+                exit_code=3,
+            )
+        sleep_fn(args.poll_interval)
+
+
+def cmd_cut_next_release(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    if not args.next_branch:
+        raise wc.WorkflowError("cut-next-release requires --next-branch (e.g. release/0.3.3)")
+    workdir, logs_dir = _workdir_and_logs(args, args.next_branch)
+    from_ref = args.from_ref or "origin/main"
+    pushed = False
+    if not args.dry_run:
+        repo_dir = wc.ensure_clean_checkout(
+            args.repo,
+            workdir / "repo",
+            from_ref,
+            logs_dir=logs_dir,
+            runner=runner,
+        )
+        runner(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "push",
+                "origin",
+                f"HEAD:refs/heads/{args.next_branch}",
+            ],
+            log_path=logs_dir / "cut-next-push.log",
+            check=True,
+        )
+        pushed = True
+    ruleset = _find_release_ruleset(args.repo, args.next_branch, logs_dir=logs_dir, runner=runner)
+    return {
+        "subcommand": "cut-next-release",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "next_branch": args.next_branch,
+        "from_ref": from_ref,
+        "pushed": pushed,
+        "ruleset_present": ruleset is not None,
+        "ruleset_id": ruleset.get("id") if ruleset else None,
+        "logs_dir": str(logs_dir),
+    }
+
+
+def cmd_announce(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    office = args.office or os.environ.get("MILL_OFFICE")
+    card_cmds: list[list[str]] = []
+    for card_id in args.card or []:
+        cmd = ["mill", "connect"]
+        if office:
+            cmd.extend(["--office", office])
+        cmd.extend(["-r", args.roster, args.desk, "--", "mill", "todo", "shipped", str(card_id)])
+        card_cmds.append(cmd)
+        if not args.dry_run:
+            runner(cmd, check=True)
+
+    body_text = ""
+    if args.body_file:
+        body_text = Path(args.body_file).read_text(encoding="utf-8", errors="replace")
+    else:
+        body_text = (
+            f"{args.repo} {args.version or ''} shipped"
+            f"{(' @ ' + args.sha[:12]) if args.sha else ''}.\n"
+        )
+
+    mail_argv: list[str] = []
+    mail_sent = False
+    if args.to_desk or args.copy_desk or args.room:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="release-mail-",
+            suffix=".txt",
+            delete=False,
+        ) as tmp:
+            tmp.write(body_text)
+            tmp_path = Path(tmp.name)
+        try:
+            mail_argv = wc.build_mill_send_argv(
+                desk=args.desk,
+                roster=args.roster,
+                office=office,
+                to_desks=args.to_desk or [],
+                copy_desks=args.copy_desk or [],
+                room=args.room,
+                body_file=tmp_path,
+            )
+            if not args.dry_run:
+                runner(mail_argv, check=True)
+                mail_sent = True
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return {
+        "subcommand": "announce",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "version": args.version,
+        "cards": list(args.card or []),
+        "card_commands": card_cmds,
+        "mail_sent": mail_sent,
+        "mail_command": mail_argv,
+    }
+
+
+def format_compact(result: dict[str, Any]) -> str:
+    sub = result.get("subcommand", "release")
+    tag = "dry-run" if result.get("dry_run") else "ok"
+    if sub == "preflight":
+        doc = result["release_doc"]
+        return (
+            f"[{tag}] preflight: {result['repo']} branch={result['release_branch']} "
+            f"sha={result['head_sha'][:12]} clean={result['clean']} "
+            f"doc={doc['path'] or 'none'}({doc['sha256']}) "
+            f"ruleset={result['ruleset_present']} version_ok={result['version']['consistent']}"
+        )
+    if sub == "bump-pr":
+        return (
+            f"[{tag}] bump-pr: {result['repo']} {result['bump_branch']}->{result['release_branch']} "
+            f"version={result['version']} pr={result['pr_url'] or 'dry-run'} "
+            f"checks={len(result['checks'])}"
+        )
+    if sub == "fold-pr":
+        counts = result["ci"]["counts"]
+        return (
+            f"[{tag}] fold-pr: {result['repo']} {result['release_branch']}->{result['base']} "
+            f"sha={result['head_sha'][:12]} pr={result['pr_url'] or 'dry-run'} "
+            f"ci=(ok={counts['success']} fail={counts['failed']} pend={counts['pending']})"
+        )
+    if sub == "wait-pass":
+        return (
+            f"[ok] wait-pass: {result['repo']} sha={result['sha'][:12]} "
+            f"state={result['state']} id={result['status_id']}"
+        )
+    if sub == "enqueue":
+        return (
+            f"[{tag}] enqueue: {result['repo']} pr=#{result['pr']} "
+            f"sha={result['head_sha'][:12]} pass_id={result['validator_status_id']} "
+            f"enqueued={result['enqueued']}"
+        )
+    if sub == "tag":
+        return (
+            f"[{tag}] tag: {result['repo']} {result['tag']} sha={result['sha'][:12]} "
+            f"pass_id={result['validator_status_id']} pushed={result['pushed']}"
+        )
+    if sub == "wait-pypi":
+        arts = ", ".join(
+            f"{k}={v['sha256'][:12]}" for k, v in sorted(result["artifacts"].items()) if v.get("sha256")
+        )
+        return (
+            f"[ok] wait-pypi: {result['package']}=={result['version']} "
+            f"run={result['workflow_run'].get('id')} artifacts=({arts})"
+        )
+    if sub == "cut-next-release":
+        return (
+            f"[{tag}] cut-next-release: {result['repo']} {result['next_branch']} "
+            f"from={result['from_ref']} pushed={result['pushed']} ruleset={result['ruleset_present']}"
+        )
+    if sub == "announce":
+        return (
+            f"[{tag}] announce: {result['repo']} version={result['version']} "
+            f"cards={len(result['cards'])} mail_sent={result['mail_sent']}"
+        )
+    return json.dumps(result, sort_keys=True)
+
+
+def _add_shared_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--repo", required=True, help="GitHub repository (OWNER/REPO)")
+    p.add_argument("--version", help="Release version (e.g. 0.3.2 or 0.8.25rc1)")
+    p.add_argument("--release-branch", help="Release branch (e.g. release/0.3.2)")
+    p.add_argument("--sha", help="Exact commit SHA")
+    p.add_argument("--prev-version", help="Previous version for reference/notes")
+    p.add_argument("--workdir", help="Persistent clean checkout root directory")
+    p.add_argument("--dry-run", action="store_true", help="Do not mutate git/GitHub/mill")
+    p.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(description="Shared release workflow phases.")
+    sub = root.add_subparsers(dest="subcommand", required=True)
+
+    p_pre = sub.add_parser("preflight", help="Reset checkout, verify clean tree, doc, and ruleset")
+    _add_shared_args(p_pre)
+
+    p_bump = sub.add_parser("bump-pr", help="Verify bump, run checks, open bump PR onto release branch")
+    _add_shared_args(p_bump)
+    p_bump.add_argument("--bump-branch", help="Head branch name for bump PR")
+    p_bump.add_argument("--build-cmd", help="Optional build command")
+    p_bump.add_argument("--check-pack-cmd", help="Optional check_pack command")
+    p_bump.add_argument("--smoke-cmd", help="Optional smoke command")
+    p_bump.add_argument("--title", help="Override bump PR title")
+    p_bump.add_argument("--body", help="Override bump PR body")
+    p_bump.add_argument("--auto-merge", action="store_true", default=True, help="Arm auto-merge")
+    p_bump.add_argument("--no-auto-merge", dest="auto_merge", action="store_false")
+
+    p_fold = sub.add_parser("fold-pr", help="Open fold PR from release branch into main")
+    _add_shared_args(p_fold)
+    p_fold.add_argument("--base", default="main", help="Target base branch (default main)")
+    p_fold.add_argument("--title", help="Override fold PR title")
+    p_fold.add_argument("--body-file", help="File with fold PR body")
+
+    p_wait = sub.add_parser("wait-pass", help="Check or poll for validator pass on SHA")
+    _add_shared_args(p_wait)
+    p_wait.add_argument("--validator-login", default=DEFAULT_VALIDATOR_LOGIN)
+    p_wait.add_argument("--timeout", type=int, default=0, help="Seconds to poll (0 = check once)")
+    p_wait.add_argument("--poll-interval", type=int, default=15, help="Seconds between polls")
+
+    p_enq = sub.add_parser("enqueue", help="Verify validator pass and enqueue fold PR")
+    _add_shared_args(p_enq)
+    p_enq.add_argument("--pr", type=int, required=True, help="Fold PR number")
+    p_enq.add_argument("--validator-login", default=DEFAULT_VALIDATOR_LOGIN)
+
+    p_tag = sub.add_parser("tag", help="Verify validator pass and push annotated release tag")
+    _add_shared_args(p_tag)
+    p_tag.add_argument("--pass-sha", help="SHA carrying validator pass if different from tagged SHA")
+    p_tag.add_argument("--message", help="Annotated tag message")
+    p_tag.add_argument("--validator-login", default=DEFAULT_VALIDATOR_LOGIN)
+
+    p_pypi = sub.add_parser("wait-pypi", help="Verify release.yml green and PyPI wheel/sdist digests")
+    _add_shared_args(p_pypi)
+    p_pypi.add_argument("--package", help="PyPI package name (defaults to repo name)")
+    p_pypi.add_argument("--workflow", default="release.yml", help="Release workflow filename")
+    p_pypi.add_argument("--timeout", type=int, default=0, help="Seconds to poll (0 = check once)")
+    p_pypi.add_argument("--poll-interval", type=int, default=20, help="Seconds between polls")
+
+    p_cut = sub.add_parser("cut-next-release", help="Cut next release branch and confirm ruleset")
+    _add_shared_args(p_cut)
+    p_cut.add_argument("--next-branch", required=True, help="Next release branch name")
+    p_cut.add_argument("--from-ref", default="origin/main", help="Source ref (default origin/main)")
+
+    p_ann = sub.add_parser("announce", help="Mark mill cards shipped and send release mill mail")
+    _add_shared_args(p_ann)
+    p_ann.add_argument("--card", action="append", default=[], help="Card ID to mark shipped (repeatable)")
+    p_ann.add_argument("--to-desk", action="append", default=[], help="Desk to wake (repeatable)")
+    p_ann.add_argument("--copy-desk", action="append", default=[], help="Desk to copy (repeatable)")
+    p_ann.add_argument("--room", help="Optional mill room")
+    p_ann.add_argument("--office", help="Mill office name (defaults to MILL_OFFICE env var)")
+    p_ann.add_argument("--roster", default="the-mill", help="Mill roster name")
+    p_ann.add_argument("--desk", default="release", help="Sending desk name")
+    p_ann.add_argument("--body-file", help="File containing release announcement body")
+
+    return root
+
+
+DISPATCH = {
+    "preflight": cmd_preflight,
+    "bump-pr": cmd_bump_pr,
+    "fold-pr": cmd_fold_pr,
+    "wait-pass": cmd_wait_pass,
+    "enqueue": cmd_enqueue,
+    "tag": cmd_tag,
+    "wait-pypi": cmd_wait_pypi,
+    "cut-next-release": cmd_cut_next_release,
+    "announce": cmd_announce,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        result = DISPATCH[args.subcommand](args)
+    except wc.WorkflowError as exc:
+        return wc.die(exc)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(format_compact(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
