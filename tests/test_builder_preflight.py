@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import io
 import os
-import shutil
+from unittest import mock
 import subprocess
 import sys
 import tempfile
@@ -170,15 +170,8 @@ class OptionalFlags(RepoCase):
 
     def test_run_tests_reports_when_rco_is_missing(self) -> None:
         self.commit("a.txt", "added line\n", "add a line\n\n" + ROLE)
-        old = os.environ.get("PATH", "")
-        empty = Path(self.tmp.name) / "empty"
-        empty.mkdir()
-        (empty / "git").symlink_to(shutil.which("git"))
-        os.environ["PATH"] = str(empty)
-        try:
+        with mock.patch.object(bp.shutil, "which", return_value=None):
             rc, out = self.run_preflight("--run-tests")
-        finally:
-            os.environ["PATH"] = old
         self.assertEqual(rc, 0, out)
         self.assertIn("PASS tests: skipped (rco not installed)", out)
 
