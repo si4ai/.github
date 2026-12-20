@@ -492,7 +492,8 @@ def ordinary_words(
 
     allow is this repo's words file plus config extras, used for mid-line
     tokens. vocab is allow plus lower-case words in the tree, used at
-    line and sentence starts. The shared tools/common_allow.txt list is
+    line and sentence starts, together with the bundled English words in
+    tools/english_words.txt. The shared tools/common_allow.txt list is
     for check_pack and pr_text only; a file scan uses only this list.
     """
     allow = load_word_file(words_file)
@@ -507,6 +508,10 @@ def ordinary_words(
         vocab.update(_LOWER_WORD_RE.findall(raw.decode("utf-8", "replace")))
     except (OSError, subprocess.CalledProcessError):
         pass
+    # Bundled English words count as ordinary words at start positions too,
+    # so an ordinary word the tree never uses in lower case (an inflected
+    # form such as a past tense) is not read as a name there.
+    vocab.update(common_allow.ENGLISH)
     return allow, vocab
 
 
