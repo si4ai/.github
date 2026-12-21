@@ -458,6 +458,7 @@ class TestGithubAuth(unittest.TestCase):
         env = wc.github_env({"GH_TOKEN": "t0k", "GIT_ASKPASS": "/opt/custom-askpass"})
         self.assertEqual(env["GIT_ASKPASS"], "/opt/custom-askpass")
 
+    @unittest.skipIf(os.name == "nt", "shell token helper scripts are POSIX")
     def test_token_helper_script_from_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "token.sh"
@@ -472,6 +473,7 @@ class TestGithubAuth(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", env)
         self.assertNotIn("GIT_ASKPASS", env)
 
+    @unittest.skipIf(os.name == "nt", "uses sh")
     def test_run_cmd_passes_token_env_to_children(self) -> None:
         with mock.patch.dict(os.environ, {"GH_TOKEN": "t0k"}, clear=False):
             proc = wc.run_cmd(["sh", "-c", "echo $GH_TOKEN; test -x \"$GIT_ASKPASS\" && echo askpass"])
