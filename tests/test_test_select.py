@@ -59,8 +59,10 @@ class JobLevelSkips(unittest.TestCase):
         self.assertIn("needs.select.result != 'success'", text)
 
     def test_validator_runs_only_on_merges_into_main(self):
-        # Card 1485: the validator job is in ci.yml; the plan leaves it out
-        # unless the base is main (ci/gate.toml into_main).
+        # Card 1485: the validator job is in ci.yml and runs only when
+        # planned. si4ai/.github PRs into main merge on green CI with no
+        # Validator Pass, so this repo's plan never names it, not even for
+        # a merge into main or its queue entry.
         text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')", text)
         sys.path.insert(0, str(ROOT / "tools"))
@@ -68,8 +70,8 @@ class JobLevelSkips(unittest.TestCase):
         cfg = gate_plan.load_config(ROOT)
         card = {"EVENT_NAME": "pull_request", "PR_BASE_REF": "release/0.2.3", "PR_HEAD_REF": "card/x"}
         self.assertNotIn("validator", gate_plan.plan({}, card, cfg))
-        self.assertIn("validator", gate_plan.plan({}, dict(card, PR_BASE_REF="main"), cfg))
-        self.assertIn("validator", gate_plan.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"}, cfg))
+        self.assertNotIn("validator", gate_plan.plan({}, dict(card, PR_BASE_REF="main"), cfg))
+        self.assertNotIn("validator", gate_plan.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"}, cfg))
         self.assertNotIn("validator", gate_plan.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/release/0.2.3"}, cfg))
 
 
