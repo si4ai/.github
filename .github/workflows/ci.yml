@@ -155,9 +155,10 @@ jobs:
       security-events: write
     uses: ./.github/workflows/codeql.yml
 
-  # The Validator pass is measured on merges into main only. A card pull
-  # request into release/** skips this job, so no check reports a wait or
-  # a miss there.
+  # The shared Validator gate, kept so this repo calls it the way a caller
+  # does. It is not in this repo's plan (ci/gate.toml): si4ai/.github PRs
+  # into main merge on green CI with no Validator Pass, so the job is
+  # skipped and ci_gate expects it skipped.
   validator:
     needs: select
     if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')

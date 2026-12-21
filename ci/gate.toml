@@ -1,7 +1,10 @@
 # The jobs ci.yml plans for each event; tools/gate_plan.py reads this.
-# fixtures is path-selected (the select flag); fixtures_windows and
-# validator run on every merge into main. See tools/gate_plan.py.
+# fixtures is path-selected (the select flag); fixtures_windows runs on
+# every merge into main. See tools/gate_plan.py.
+# validator is not planned here: si4ai/.github PRs into main merge on green
+# CI, and its main ruleset requires only fixtures and ci_gate (no Validator
+# Pass). Caller repos keep validator in their own ci/gate.toml.
 always = ["hygiene", "role_trailer", "hidden_code", "codeql"]
 flagged = ["fixtures"]
-into_main = ["fixtures_windows", "validator"]
+into_main = ["fixtures_windows"]
 event_jobs.pull_request = ["pr_text"]
