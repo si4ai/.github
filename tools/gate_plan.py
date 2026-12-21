@@ -198,8 +198,10 @@ def verify_reuse(
         return set(), probs
     repo, head, token = env.get("GITHUB_REPOSITORY", ""), env.get("HEAD_SHA", ""), env.get("GH_TOKEN", "")
     pr = env.get("PR_NUMBER", "")
-    if not (repo and head and pr and (token or fetch)):
-        return set(), probs + ["reuse check needs GITHUB_REPOSITORY, HEAD_SHA, PR_NUMBER and GH_TOKEN"]
+    if not (repo and head and (token or fetch)):
+        return set(), probs + ["reuse check needs GITHUB_REPOSITORY, HEAD_SHA and GH_TOKEN"]
+    if env.get("EVENT_NAME", "") == rp.EVENT and not pr:
+        return set(), probs + ["reuse check on pull_request needs PR_NUMBER"]
     get = fetch or (lambda path: rp.http_fetch(path, token))
     workflow = env.get("REUSE_WORKFLOW") or ".github/workflows/ci.yml"
     try:
