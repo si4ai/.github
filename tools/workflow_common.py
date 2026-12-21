@@ -99,15 +99,22 @@ def _askpass_path() -> str:
     global _ASKPASS_PATH
     if _ASKPASS_PATH and Path(_ASKPASS_PATH).is_file():
         return _ASKPASS_PATH
-    fd, path = tempfile.mkstemp(prefix="wc-askpass-", suffix=".sh")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(
-            "#!/bin/sh\n"
-            'case "$1" in\n'
-            "  *[Uu]sername*) echo x-access-token ;;\n"
-            '  *) printf "%s\\n" "$GH_TOKEN" ;;\n'
-            "esac\n"
-        )
+    windows = os.name == "nt"
+    fd, path = tempfile.mkstemp(prefix="wc-askpass-", suffix=".cmd" if windows else ".sh")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\r\n" if windows else "\n") as fh:
+        if windows:
+            fh.write(
+                "@echo off\n"
+                'echo %* | findstr /I "username" >nul && (echo x-access-token) || (echo %GH_TOKEN%)\n'
+            )
+        else:
+            fh.write(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                "  *[Uu]sername*) echo x-access-token ;;\n"
+                '  *) printf "%s\\n" "$GH_TOKEN" ;;\n'
+                "esac\n"
+            )
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
     _ASKPASS_PATH = path
     return path
@@ -127,8 +134,10 @@ def github_env(base: dict[str, str] | None = None) -> dict[str, str]:
     token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN") or ""
     script = env.get(GH_APP_TOKEN_SCRIPT_ENV, "").strip()
     if not token and script:
+        shell_script = script.lower().endswith((".sh", ".bash"))
+        direct = os.name != "nt" and os.access(script, os.X_OK) and not shell_script
         proc = subprocess.run(
-            [script] if os.access(script, os.X_OK) else ["bash", script],
+            [script] if direct else ["bash", script],
             capture_output=True,
             text=True,
             check=False,

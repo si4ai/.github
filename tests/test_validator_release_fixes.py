@@ -449,8 +449,10 @@ class TestGithubAuth(unittest.TestCase):
         self.assertEqual(env["GH_TOKEN"], "t0k")
         self.assertTrue(Path(env["GIT_ASKPASS"]).is_file())
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
-        mode = stat.S_IMODE(os.stat(env["GIT_ASKPASS"]).st_mode)
-        self.assertEqual(mode & 0o077, 0)
+        if os.name != "nt":  # Windows does not carry POSIX permission bits
+            mode = stat.S_IMODE(os.stat(env["GIT_ASKPASS"]).st_mode)
+            self.assertEqual(mode & 0o077, 0)
+        self.assertTrue(env["GIT_ASKPASS"].endswith(".cmd" if os.name == "nt" else ".sh"))
 
     def test_caller_askpass_is_kept(self) -> None:
         env = wc.github_env({"GH_TOKEN": "t0k", "GIT_ASKPASS": "/opt/custom-askpass"})
