@@ -477,6 +477,9 @@ def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str
     except (OSError, subprocess.CalledProcessError):
         pass
     words.update(common_allow.LINE_START | common_allow.ANYWHERE)
+    # Bundled English words (tools/english_words.txt), so an ordinary word
+    # the tree never uses in lower case is not read as a name at a start.
+    words.update(common_allow.ENGLISH)
     return words
 
 
