@@ -19,11 +19,13 @@ request, GitHub's merge of head and base), the blob of the workflow file,
 a hash of the lock files, and the pull request base sha. Any code change
 changes the tree, so only an exact match skips.
 
-Never skips (the policy, tested): any event but pull_request (merge_group,
-push, tags, dispatch), a pull_request whose base is main, a pull request
-from a fork. The earlier run is checked through the API, never a cache
-or artifact: it must be a run in this repository, from this repository's
-own branch, with event pull_request (never pull_request_target), and its
+Never skips (the policy, tested): pull_request_target, workflow_dispatch,
+schedule, a pull_request whose base is main, or a pull request from a fork.
+pull_request (onto a non-main branch), merge_group, and push (including v*
+release tags) may reuse an earlier pass on the exact same tree fingerprint.
+The earlier run is checked through the API, never a cache or artifact: it
+must be a run in this repository, from this repository's own branch, with
+event pull_request, merge_group or push (never pull_request_target), and its
 job must be a success with the matching key step.
 
 "Newest conclusive": success, failure and timed_out decide; cancelled,
@@ -51,6 +53,8 @@ from typing import Callable
 
 API = "https://api.github.com"
 EVENT = "pull_request"
+TREE_EVENTS = ("merge_group", "push")
+ALLOWED_EVENTS = (EVENT, *TREE_EVENTS)
 CONCLUSIVE = ("success", "failure", "timed_out")
 KEY_PREFIX = "reuse-key v1 "
 PAGE = 100
@@ -141,6 +145,10 @@ def lock_hash(root: Path, lock_glob: str) -> str:
 
 def components(env: dict[str, str], root: Path, workflow: str, lock_glob: str) -> dict[str, str]:
     """What must be equal for a pass to count. An empty value makes the key unusable."""
+    event = env.get("EVENT_NAME", "")
+    base = env.get("PR_BASE_SHA", "")
+    if not base and event in TREE_EVENTS:
+        base = "none"
     return {
         "os": "%s-%s" % (env.get("RUNNER_OS", ""), env.get("RUNNER_ARCH", "")),
         "image": "%s-%s" % (env.get("ImageOS", ""), env.get("ImageVersion", "")),
@@ -148,7 +156,7 @@ def components(env: dict[str, str], root: Path, workflow: str, lock_glob: str) -
         "tree": _git(root, "rev-parse", "HEAD^{tree}"),
         "wf": _git(root, "rev-parse", "HEAD:" + workflow),
         "lock": lock_hash(root, lock_glob),
-        "base": env.get("PR_BASE_SHA", ""),
+        "base": base,
     }
 
 
@@ -164,8 +172,10 @@ def key_for(job: str, comps: dict[str, str]) -> str:
 def refusal(env: dict[str, str], never_base: str = "main") -> str:
     """Why this run may never skip anything, or '' when skipping is allowed."""
     event = env.get("EVENT_NAME", "")
+    if event in TREE_EVENTS:
+        return ""
     if event != EVENT:
-        return "event %s never skips (only %s does)" % (event or "none", EVENT)
+        return "event %s never skips (only %s do)" % (event or "none", ", ".join(ALLOWED_EVENTS))
     if env.get("PR_BASE_REF", "") in ("", never_base):
         return "a pull request onto %s runs every job fresh" % (env.get("PR_BASE_REF") or "an unknown base")
     if env.get("PR_HEAD_REPO", "") != env.get("GITHUB_REPOSITORY", "x"):
@@ -175,22 +185,50 @@ def refusal(env: dict[str, str], never_base: str = "main") -> str:
 
 # ---- the lookup ------------------------------------------------------------
 
-def candidates(fetch: Callable[[str], object], repo: str, pr: str, head: str) -> list[str]:
-    """Commits whose check runs are searched: the head, plus this pull request's commits with its tree.
+def _tree_from_keys(keys: dict[str, str]) -> str:
+    """extract the tree=<sha> component from any non-empty fingerprint key."""
+    for key in keys.values():
+        for part in (key or "").split():
+            if part.startswith("tree=") and len(part) > 5:
+                return part[5:]
+    return ""
 
-    This only decides where to look. Whether a run counts is decided by the full
-    fingerprint in verify(), wherever the run happened. The API has no index from a
-    tree to commits, so a pass on a commit outside this list is not found (it runs
-    instead: the safe side). One call per 100 pull request commits."""
-    commits: list[dict] = []
-    for page in range(1, MAX_PAGES + 1):
-        batch = list(fetch(f"/repos/{repo}/pulls/{pr}/commits?per_page={PAGE}&page={page}"))
-        commits.extend(batch)
-        if len(batch) < PAGE:
-            break
-    trees = {c["sha"]: c["commit"]["tree"]["sha"] for c in commits}
-    same = [sha for sha in reversed(list(trees)) if head in trees and trees[sha] == trees[head] and sha != head]
-    return [head] + same
+
+def candidates(fetch: Callable[[str], object], repo: str, pr: str, head: str, tree: str = "") -> list[str]:
+    """Commits whose check runs are searched for an earlier pass on the same tree.
+
+    With a pull request number: the head, plus this pull request's commits with
+    its tree (one call per 100 pull request commits). Without a pull request
+    number (merge_group, push, tag): the head, plus recent same-repo workflow
+    run commits whose head_commit.tree_id matches tree. Whether a run counts is
+    always decided by the full fingerprint in verify()."""
+    if pr:
+        commits: list[dict] = []
+        for page in range(1, MAX_PAGES + 1):
+            batch = list(fetch(f"/repos/{repo}/pulls/{pr}/commits?per_page={PAGE}&page={page}"))
+            commits.extend(batch)
+            if len(batch) < PAGE:
+                break
+        trees = {c["sha"]: c["commit"]["tree"]["sha"] for c in commits}
+        same = [sha for sha in reversed(list(trees)) if head in trees and trees[sha] == trees[head] and sha != head]
+        return [head] + same
+    shas = [head]
+    if not tree:
+        return shas
+    data = fetch(f"/repos/{repo}/actions/runs?per_page={PAGE}")
+    for run in (data.get("workflow_runs") or []) if isinstance(data, dict) else []:
+        if (run.get("repository") or {}).get("full_name") != repo:
+            continue
+        if (run.get("head_repository") or {}).get("full_name") != repo:
+            continue
+        if run.get("event") not in ALLOWED_EVENTS:
+            continue
+        if (run.get("head_commit") or {}).get("tree_id") != tree:
+            continue
+        sha = str(run.get("head_sha") or "")
+        if sha and sha not in shas:
+            shas.append(sha)
+    return shas
 
 
 def check_runs(fetch: Callable[[str], object], repo: str, sha: str) -> tuple[list[dict], bool]:
@@ -226,8 +264,8 @@ def verify(fetch: Callable[[str], object], repo: str, run: dict, key: str, workf
     if (wr.get("repository") or {}).get("full_name") != repo or \
             (wr.get("head_repository") or {}).get("full_name") != repo:
         return "earlier run is not from this repository's own branch"
-    if wr.get("event") != EVENT:
-        return "earlier run event is %s, not %s" % (wr.get("event"), EVENT)
+    if wr.get("event") not in ALLOWED_EVENTS:
+        return "earlier run event is %s, not in %s" % (wr.get("event"), ", ".join(ALLOWED_EVENTS))
     if not str(wr.get("path") or "").startswith(workflow):
         return "earlier run is another workflow"
     job = fetch(f"/repos/{repo}/actions/jobs/{job_id}")
@@ -254,7 +292,7 @@ def find(
     why: dict[str, str] = {}
     pool: list[dict] = []
     cut = False
-    for sha in candidates(fetch, repo, pr, head):
+    for sha in candidates(fetch, repo, pr, head, tree=_tree_from_keys(keys)):
         runs, more_cut = check_runs(fetch, repo, sha)
         pool.extend(runs)
         cut = cut or more_cut
@@ -320,8 +358,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
         emit("passed", json.dumps({j: "" for j in jobs}, sort_keys=True, separators=(",", ":")))
         return 0
     repo, head, token = env.get("GITHUB_REPOSITORY", ""), env.get("HEAD_SHA", ""), env.get("GH_TOKEN", "")
-    if not (repo and head and env.get("PR_NUMBER") and (token or fetch)):
-        print("reuse: GITHUB_REPOSITORY, HEAD_SHA, PR_NUMBER and GH_TOKEN are required", file=sys.stderr)
+    pr = env.get("PR_NUMBER", "")
+    if not (repo and head and (token or fetch)):
+        print("reuse: GITHUB_REPOSITORY, HEAD_SHA and GH_TOKEN are required", file=sys.stderr)
+        return 2
+    if env.get("EVENT_NAME", "") == EVENT and not pr:
+        print("reuse: PR_NUMBER is required for pull_request", file=sys.stderr)
         return 2
     get = fetch or (lambda path: http_fetch(path, token))
     comps = components(env, root, args.workflow, args.lock_glob)

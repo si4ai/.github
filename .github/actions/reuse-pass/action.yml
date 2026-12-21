@@ -3,8 +3,10 @@
 #   if: fromJSON(needs.reuse.outputs.passed).JOB == ''
 # The job needs: contents: read, actions: read, checks: read, pull-requests: read.
 # It checks the caller out (the pull request's merge ref, the code the tests run)
-# and never skips on merge_group, push, tags, a pull request onto the never-base
-# branch, or a fork. A rate limit or API error fails the job red.
+# and never skips on workflow_dispatch, pull_request_target, a pull request onto
+# the never-base branch, or a fork. merge_group and push (including v* tags) may
+# reuse an earlier pass on the exact same tree fingerprint. A rate limit or API
+# error fails the job red.
 name: reuse-pass
 description: Find test jobs that already passed with an identical fingerprint.
 inputs:

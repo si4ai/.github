@@ -43,11 +43,13 @@ def cr(cid, conclusion, done, sha=HEAD, run_id=500, name=JOB, status="completed"
 class Api:
     """A fake GitHub: pull request commits, check runs per sha, runs and jobs."""
 
-    def __init__(self, runs, pr_commits=None, key=KEY, run_over=None, job_conclusion="success", step_ok="success"):
+    def __init__(self, runs, pr_commits=None, key=KEY, run_over=None, job_conclusion="success", step_ok="success",
+                 workflow_runs=None):
         self.runs = runs
         self.pr_commits = pr_commits or [(HEAD, "T1")]
         self.key, self.job_conclusion, self.step_ok = key, job_conclusion, step_ok
         self.run_over = run_over or {}
+        self.workflow_runs = workflow_runs or []
         self.calls: list[str] = []
 
     def __call__(self, path):
@@ -58,6 +60,8 @@ class Api:
             sha = path.split("/commits/")[1].split("/")[0]
             rows = [r for r in self.runs if r["head_sha"] == sha]
             return {"total_count": len(rows), "check_runs": rows}
+        if "/actions/runs?" in path:
+            return {"workflow_runs": list(self.workflow_runs)}
         if "/actions/runs/" in path:
             run = {"repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
                    "event": "pull_request", "path": WF + "@refs/pull/9/merge"}
@@ -184,7 +188,7 @@ class EarlierRunIsVerified(unittest.TestCase):
     def test_must_be_this_repos_own_pull_request_run(self):
         cases = [
             ({"event": "pull_request_target"}, "event is pull_request_target"),
-            ({"event": "merge_group"}, "event is merge_group"),
+            ({"event": "workflow_dispatch"}, "event is workflow_dispatch"),
             ({"head_repository": {"full_name": "someone/example"}}, "not from this repository"),
             ({"repository": {"full_name": "other/example"}}, "not from this repository"),
             ({"path": ".github/workflows/rco.yml@refs/heads/x"}, "another workflow"),
@@ -232,10 +236,9 @@ class WhereToLook(unittest.TestCase):
 class PolicyNeverSkips(unittest.TestCase):
     def test_these_never_skip_and_call_no_api(self):
         cases = [
-            {"EVENT_NAME": "merge_group"},
-            {"EVENT_NAME": "push"},
             {"EVENT_NAME": "workflow_dispatch"},
             {"EVENT_NAME": "pull_request_target"},
+            {"EVENT_NAME": "schedule"},
             {"PR_BASE_REF": "main"},
             {"PR_BASE_REF": ""},
             {"PR_HEAD_REPO": "someone/example"},
@@ -284,7 +287,7 @@ class KeysOutput(unittest.TestCase):
         self.assertTrue(keys[JOB].startswith(rp.KEY_PREFIX + "job=" + JOB))
 
     def test_a_never_skip_event_writes_empty_keys(self):
-        code, lines = self.out_lines(dict(ENV, EVENT_NAME="push"), None)
+        code, lines = self.out_lines(dict(ENV, EVENT_NAME="workflow_dispatch"), None)
         self.assertEqual(code, 0)
         self.assertEqual(lines[0], "keys={}")
 
@@ -319,6 +322,75 @@ class Fingerprint(unittest.TestCase):
         self.assertEqual(a["lock"], c["lock"])
         self.assertEqual((a["os"], a["image"], a["base"]), ("Linux-X64", "ubuntu24-1", "c" * 40))
 
+
+
+
+class TreeFingerprintReuse(unittest.TestCase):
+    """merge_group, push to main, and v* tag pushes reuse passes by tree fingerprint without PR_NUMBER."""
+
+    TREE_KEY = rp.key_for(JOB, dict(COMPS, base="none"))
+
+    def test_merge_group_and_push_are_allowed_by_policy(self):
+        self.assertEqual(rp.refusal({"EVENT_NAME": "merge_group"}), "")
+        self.assertEqual(rp.refusal({"EVENT_NAME": "push"}), "")
+
+    def test_push_reuses_earlier_merge_group_pass_on_same_tree_without_pr_number(self):
+        mq_sha = "d" * 40
+        wf_runs = [{
+            "head_sha": mq_sha,
+            "event": "merge_group",
+            "repository": {"full_name": REPO},
+            "head_repository": {"full_name": REPO},
+            "head_commit": {"tree_id": COMPS["tree"]},
+        }]
+        api = Api(
+            [cr(7, "success", "2026-12-20T10:00:00Z", sha=mq_sha)],
+            key=self.TREE_KEY,
+            run_over={"event": "merge_group", "path": WF + "@refs/heads/gh-readonly-queue/main/pr-9"},
+            workflow_runs=wf_runs,
+        )
+        logs: list[str] = []
+        out = rp.find(api, REPO, "", HEAD, [JOB], {JOB: self.TREE_KEY}, WF, log=logs.append)
+        self.assertEqual(out[JOB]["id"], 7)
+
+    def test_push_ignores_workflow_runs_with_other_tree_or_fork(self):
+        other_sha = "e" * 40
+        wf_runs = [
+            {
+                "head_sha": other_sha,
+                "event": "merge_group",
+                "repository": {"full_name": REPO},
+                "head_repository": {"full_name": REPO},
+                "head_commit": {"tree_id": "9" * 40},
+            },
+            {
+                "head_sha": "f" * 40,
+                "event": "pull_request",
+                "repository": {"full_name": REPO},
+                "head_repository": {"full_name": "someone/example"},
+                "head_commit": {"tree_id": COMPS["tree"]},
+            },
+        ]
+        api = Api(
+            [cr(8, "success", "2026-12-20T10:00:00Z", sha=other_sha)],
+            key=self.TREE_KEY,
+            run_over={"event": "merge_group"},
+            workflow_runs=wf_runs,
+        )
+        out = rp.find(api, REPO, "", HEAD, [JOB], {JOB: self.TREE_KEY}, WF, log=lambda _m: None)
+        self.assertIsNone(out[JOB])
+        self.assertFalse(any(other_sha in c for c in api.calls))
+
+    def test_components_uses_none_base_for_tree_events(self):
+        env_push = {"EVENT_NAME": "push", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64",
+                    "ImageOS": "ubuntu24", "ImageVersion": "1"}
+        comps_push = rp.components(env_push, ROOT, WF, "tools/common_allow.txt")
+        self.assertEqual(comps_push["base"], "none")
+        self.assertTrue(rp.key_for(JOB, comps_push).startswith(rp.KEY_PREFIX))
+        env_pr = dict(env_push, EVENT_NAME="pull_request")
+        comps_pr = rp.components(env_pr, ROOT, WF, "tools/common_allow.txt")
+        self.assertEqual(comps_pr["base"], "")
+        self.assertEqual(rp.key_for(JOB, comps_pr), "")
 
 if __name__ == "__main__":
     unittest.main()
