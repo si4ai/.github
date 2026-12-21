@@ -19,6 +19,9 @@ from typing import Any, Callable
 
 import workflow_common as wc
 
+VALIDATOR_TYPE = "Bot"
+DEFAULT_TO_DESKS = {"success": ["builder", "release"], "failure": ["builder"]}
+
 
 def verify_head_unchanged(
     repo: str,
@@ -93,17 +96,20 @@ def run_post(
     )
 
     statuses = wc.gh_api_json(
-        f"repos/{args.repo}/commits/{args.sha}/statuses",
+        f"repos/{args.repo}/commits/{args.sha}/statuses?per_page=100",
         runner=runner,
+        paginate=True,
     )
-    existing = wc.find_existing_statuses(statuses or [], context=args.context)
-    if existing:
-        first = existing[0]
-        raise wc.WorkflowError(
-            f"refusing to overwrite existing {args.context} status on {args.sha[:12]}: "
-            f"state={first.get('state')} id={first.get('id')}",
-            exit_code=2,
-        )
+    # Only the Validator bot's own statuses count; a user look-alike is ignored.
+    existing = wc.find_existing_statuses(
+        statuses or [],
+        context=args.context,
+        creator_login=args.validator_login or None,
+        creator_type=VALIDATOR_TYPE if args.validator_login else None,
+    )
+    previous = wc.latest_status(existing)
+    # A newer verdict (or a body-only re-check) on the same SHA is allowed: commit
+    # statuses are append-only and the newest one decides.
 
     fields = {
         "state": args.state,
@@ -114,8 +120,18 @@ def run_post(
         fields["target_url"] = args.target_url
 
     endpoint = f"repos/{args.repo}/statuses/{args.sha}"
+    posted_new = True
     if args.dry_run:
         status_id: Any = "DRY_RUN"
+    elif (
+        previous is not None
+        and str(previous.get("state")) == args.state
+        and str(previous.get("description") or "") == args.description
+        and not args.repost_same
+    ):
+        # Same verdict already posted: keep it, still update inflight and send mail.
+        status_id = previous.get("id")
+        posted_new = False
     else:
         posted = wc.gh_api_json(endpoint, method="POST", fields=fields, runner=runner)
         status_id = posted.get("id") if isinstance(posted, dict) else None
@@ -134,6 +150,10 @@ def run_post(
     mail_argv: list[str] = []
     mail_sent = False
     office = args.office or os.environ.get("MILL_OFFICE")
+    to_desks = list(args.to_desk or [])
+    copy_desks = list(args.copy_desk or [])
+    if not to_desks and not copy_desks and not args.room:
+        to_desks = list(DEFAULT_TO_DESKS.get(args.state, ["builder"]))
     mail_body = load_mail_body(
         repo=args.repo,
         ref_label=ref_label,
@@ -144,7 +164,7 @@ def run_post(
         body_file=args.body_file,
         note=args.note,
     )
-    if not args.skip_mail and (args.to_desk or args.copy_desk or args.room):
+    if not args.skip_mail and (to_desks or copy_desks or args.room):
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -159,8 +179,8 @@ def run_post(
                 desk=args.desk,
                 roster=args.roster,
                 office=office,
-                to_desks=args.to_desk or [],
-                copy_desks=args.copy_desk or [],
+                to_desks=to_desks,
+                copy_desks=copy_desks,
                 room=args.room,
                 body_file=tmp_path,
             )
@@ -181,6 +201,10 @@ def run_post(
         "state": args.state,
         "context": args.context,
         "status_id": status_id,
+        "posted_new": posted_new,
+        "previous_status_id": (previous or {}).get("id"),
+        "to_desks": to_desks,
+        "copy_desks": copy_desks,
         "status_endpoint": endpoint,
         "status_fields": fields,
         "inflight_line": inflight_line,
@@ -215,6 +239,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--description", required=True, help="Commit status description (<=140 chars)")
     p.add_argument("--target-url", help="Optional target URL for commit status")
     p.add_argument("--context", default="validator", help="Commit status context")
+    p.add_argument(
+        "--validator-login",
+        default="si4ai-validator[bot]",
+        help="Validator bot login whose statuses count; creator type must be Bot",
+    )
+    p.add_argument(
+        "--repost-same",
+        action="store_true",
+        help="Post again even if the newest Validator status has this state and description",
+    )
     p.add_argument("--inflight", help="Path to validator inflight log file")
     p.add_argument(
         "--body-file",
@@ -223,7 +257,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="File containing verdict text for mill mail body",
     )
     p.add_argument("--note", help="Inline note text if --body-file is omitted")
-    p.add_argument("--to-desk", action="append", default=[], help="Acting desk to wake (repeatable)")
+    p.add_argument(
+        "--to-desk",
+        action="append",
+        default=[],
+        help="Acting desk to wake, repeatable. Default when no routing is given: builder and release on success, builder on failure",
+    )
     p.add_argument("--copy-desk", action="append", default=[], help="Observer desk to copy (repeatable)")
     p.add_argument("--room", help="Optional mill room")
     p.add_argument("--office", help="Mill office name (defaults to MILL_OFFICE env var)")
@@ -239,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        wc.github_env()  # fail fast on a broken token helper; run_cmd applies the same env
         result = run_post(args)
     except wc.WorkflowError as exc:
         return wc.die(exc)

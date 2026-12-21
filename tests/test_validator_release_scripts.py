@@ -123,7 +123,8 @@ class TestValidatorPreflight(unittest.TestCase):
                     }))
                 if f"commits/{SHA_A}/statuses" in " ".join(argv):
                     return fake_proc(argv, stdout=json.dumps([
-                        {"context": "validator", "state": "success", "id": 77, "description": "Pass"},
+                        {"context": "validator", "state": "success", "id": 77, "description": "Pass",
+                          "creator": {"login": "si4ai-validator[bot]", "type": "Bot"}},
                     ]))
                 return fake_proc(argv)
 
@@ -260,7 +261,7 @@ class TestValidatorPost(unittest.TestCase):
             self.assertIn("62120484767", result["mail_first_line"])
             self.assertTrue(any(c[0] == "mill" for c in calls))
 
-    def test_refuses_existing_status_and_head_move(self) -> None:
+    def test_refuses_head_move_and_allows_newer_verdict(self) -> None:
         def moved_runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
             return fake_proc(argv, stdout=json.dumps({"head": {"sha": SHA_B}}))
 
@@ -272,19 +273,28 @@ class TestValidatorPost(unittest.TestCase):
             vpost.run_post(args, runner=moved_runner)
         self.assertIn("head moved", str(ctx.exception))
 
+        posts: list[list[str]] = []
+
         def dup_runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            return fake_proc(argv, stdout=json.dumps([
-                {"context": "validator", "state": "success", "id": 11},
-            ]))
+            joined = " ".join(argv)
+            if "-X POST" in joined:
+                posts.append(list(argv))
+                return fake_proc(argv, stdout=json.dumps({"id": 12}))
+            if f"commits/{SHA_A}/statuses" in joined:
+                return fake_proc(argv, stdout=json.dumps([
+                    {"context": "validator", "state": "failure", "id": 11, "description": "Fail",
+                     "creator": {"login": "si4ai-validator[bot]", "type": "Bot"}},
+                ]))
+            return fake_proc(argv)
 
         args2 = vpost.build_parser().parse_args([
             "--repo", REPO, "--sha", SHA_A,
             "--state", "success", "--description", "Pass",
         ])
-        with self.assertRaises(wc.WorkflowError) as ctx2:
-            vpost.run_post(args2, runner=dup_runner)
-        self.assertEqual(ctx2.exception.exit_code, 2)
-
+        res = vpost.run_post(args2, runner=dup_runner)
+        self.assertEqual(res["status_id"], 12)
+        self.assertEqual(res["previous_status_id"], 11)
+        self.assertEqual(len(posts), 1)
 
 class TestReleaseShip(unittest.TestCase):
     def test_preflight_summary(self) -> None:
@@ -329,7 +339,7 @@ class TestReleaseShip(unittest.TestCase):
                         "state": "success",
                         "id": 9001,
                         "description": "Passed",
-                        "creator": {"login": "si4ai-validator[bot]"},
+                        "creator": {"login": "si4ai-validator[bot]", "type": "Bot"},
                     }
                 ]))
 
@@ -375,8 +385,13 @@ class TestReleaseShip(unittest.TestCase):
             self.assertEqual(ctx2.exception.exit_code, 2)
 
             def has_pass(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                if "/compare/" in " ".join(argv):
+                    return fake_proc(argv, stdout=json.dumps({
+                        "status": "ahead", "files": [{"filename": "CHANGELOG.md"}, {"filename": "pyproject.toml"}],
+                    }))
                 return fake_proc(argv, stdout=json.dumps([
-                    {"context": "validator", "state": "success", "id": 123, "creator": {"login": "si4ai-validator[bot]"}},
+                    {"context": "validator", "state": "success", "id": 123,
+                     "creator": {"login": "si4ai-validator[bot]", "type": "Bot"}},
                 ]))
 
             args_tag_ok = rs.build_parser().parse_args([

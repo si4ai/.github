@@ -140,6 +140,7 @@ def run_targeted_tests_list(
 
 def run_hostline(
     hostline_cmd: str | None,
+    repo_dir: Path,
     logs_dir: Path,
     *,
     runner: Callable[..., Any] = wc.run_cmd,
@@ -151,7 +152,7 @@ def run_hostline(
     if not cmd_path.is_file():
         return {"ran": False, "note": f"hostline script not found: {hostline_cmd}"}
     proc = runner(
-        ["bash", str(cmd_path), str(logs_dir)],
+        ["bash", str(cmd_path), str(repo_dir)],
         log_path=logs_dir / "hostline-run.log",
         check=False,
     )
@@ -194,11 +195,17 @@ def run_preflight(
     base_ref = target["base_ref"]
 
     statuses = wc.gh_api_json(
-        f"repos/{args.repo}/commits/{sha}/statuses",
+        f"repos/{args.repo}/commits/{sha}/statuses?per_page=100",
         runner=runner,
         log_path=logs_dir / "gh-statuses.json",
+        paginate=True,
     )
-    existing = wc.find_existing_statuses(statuses or [], context=args.context)
+    existing = wc.find_existing_statuses(
+        statuses or [],
+        context=args.context,
+        creator_login=args.validator_login or None,
+        creator_type="Bot" if args.validator_login else None,
+    )
     if existing and not args.allow_existing_status:
         first = existing[0]
         raise wc.WorkflowError(
@@ -215,10 +222,12 @@ def run_preflight(
         f"repos/{args.repo}/commits/{sha}/check-runs?per_page=100",
         runner=runner,
         log_path=logs_dir / "check-runs.json",
+        paginate=True,
     )
     check_runs = (checks_payload or {}).get("check_runs", []) if isinstance(checks_payload, dict) else []
     ci_summary = wc.summarize_check_runs(check_runs)
 
+    wc.require_clean_checkout(workdir / "repo", runner=runner, log_path=logs_dir / "pre-status.log")
     repo_dir = wc.ensure_clean_checkout(
         args.repo,
         workdir / "repo",
@@ -246,6 +255,7 @@ def run_preflight(
     merge_info = run_merge_check(repo_dir, base_ref, logs_dir, runner=runner, which_fn=which_fn)
     host_info = run_hostline(
         args.hostline_cmd or os.environ.get("HOSTLINE_CMD"),
+        repo_dir,
         logs_dir,
         runner=runner,
     )
@@ -328,6 +338,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hostline-cmd", help="Optional path to hostline script")
     p.add_argument("--context", default="validator", help="Commit status context to guard")
     p.add_argument(
+        "--validator-login",
+        default="si4ai-validator[bot]",
+        help="Validator bot login whose statuses count; creator type must be Bot",
+    )
+    p.add_argument(
         "--allow-existing-status",
         action="store_true",
         help="Do not stop if a commit status for --context already exists on HEAD",
@@ -340,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        wc.github_env()  # fail fast on a broken token helper; run_cmd applies the same env
         result = run_preflight(args)
     except wc.WorkflowError as exc:
         return wc.die(exc)

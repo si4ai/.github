@@ -9,6 +9,8 @@ Standard library only.
 from __future__ import annotations
 
 import datetime as dt
+import stat
+import tempfile
 import json
 import os
 import re
@@ -64,7 +66,7 @@ def run_cmd(
     check: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run a subprocess, optionally saving stdout/stderr to log_path."""
-    merged_env = os.environ.copy()
+    merged_env = github_env()
     if env:
         merged_env.update(env)
     proc = subprocess.run(
@@ -86,6 +88,61 @@ def run_cmd(
         tail = err[-1] if err else f"exit {proc.returncode}"
         raise WorkflowError(f"command failed ({argv[0]}): {tail}", exit_code=proc.returncode)
     return proc
+
+
+GH_APP_TOKEN_SCRIPT_ENV = "GH_APP_TOKEN_SCRIPT"
+_ASKPASS_PATH: str | None = None
+
+
+def _askpass_path() -> str:
+    """Write (once) a GIT_ASKPASS helper that answers from GH_TOKEN in the environment."""
+    global _ASKPASS_PATH
+    if _ASKPASS_PATH and Path(_ASKPASS_PATH).is_file():
+        return _ASKPASS_PATH
+    fd, path = tempfile.mkstemp(prefix="wc-askpass-", suffix=".sh")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(
+            "#!/bin/sh\n"
+            'case "$1" in\n'
+            "  *[Uu]sername*) echo x-access-token ;;\n"
+            '  *) printf "%s\\n" "$GH_TOKEN" ;;\n'
+            "esac\n"
+        )
+    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+    _ASKPASS_PATH = path
+    return path
+
+
+def github_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for gh and git with GitHub app auth filled in.
+
+    - GH_TOKEN (or GITHUB_TOKEN) already set: used as is.
+    - Otherwise, if GH_APP_TOKEN_SCRIPT names a token helper script, run it
+      once and use its stdout as GH_TOKEN. No path is hardcoded.
+    - git gets GIT_ASKPASS (unless the caller set one) and prompts disabled,
+      so https clone, fetch and push authenticate with the token.
+    The token is never written to logs or command lines.
+    """
+    env = dict(os.environ if base is None else base)
+    token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN") or ""
+    script = env.get(GH_APP_TOKEN_SCRIPT_ENV, "").strip()
+    if not token and script:
+        proc = subprocess.run(
+            [script] if os.access(script, os.X_OK) else ["bash", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise WorkflowError(f"{GH_APP_TOKEN_SCRIPT_ENV} did not return a token (exit {proc.returncode})")
+        token = proc.stdout.strip()
+    if token:
+        env["GH_TOKEN"] = token
+        env.setdefault("GITHUB_TOKEN", token)
+        if not env.get("GIT_ASKPASS"):
+            env["GIT_ASKPASS"] = _askpass_path()
+        env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    return env
 
 
 def gh_api_json(
@@ -115,17 +172,81 @@ def gh_api_json(
     if not text:
         return None
     try:
-        return json.loads(text)
+        return parse_json_pages(text) if paginate else json.loads(text)
     except json.JSONDecodeError as exc:
         raise WorkflowError(f"invalid JSON from gh api {endpoint}: {exc}") from exc
+
+
+def parse_json_pages(text: str) -> Any:
+    """Parse gh --paginate output: one JSON value, or several concatenated pages.
+
+    List pages are joined. Object pages with a list field
+    (check-runs: "check_runs") have that list joined.
+    """
+    decoder = json.JSONDecoder()
+    values: list[Any] = []
+    idx = 0
+    while idx < len(text):
+        while idx < len(text) and text[idx].isspace():
+            idx += 1
+        if idx >= len(text):
+            break
+        value, end = decoder.raw_decode(text, idx)
+        values.append(value)
+        idx = end
+    if len(values) == 1:
+        return values[0]
+    if all(isinstance(v, list) for v in values):
+        joined: list[Any] = []
+        for v in values:
+            joined.extend(v)
+        return joined
+    if all(isinstance(v, dict) for v in values):
+        merged = dict(values[0])
+        for key, first in values[0].items():
+            if isinstance(first, list):
+                items = list(first)
+                for v in values[1:]:
+                    items.extend(v.get(key) or [])
+                merged[key] = items
+        return merged
+    return values
 
 
 def find_existing_statuses(
     statuses: Sequence[dict[str, Any]],
     context: str = "validator",
+    *,
+    creator_login: str | None = None,
+    creator_type: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Return all commit statuses matching the given context."""
-    return [s for s in statuses if isinstance(s, dict) and s.get("context") == context]
+    """Return commit statuses matching the context, optionally only from one creator.
+
+    With creator_login, the creator login must match exactly; with
+    creator_type (for example "Bot"), the creator type must match too, so a
+    user account with a look-alike login is not trusted.
+    """
+    out: list[dict[str, Any]] = []
+    for s in statuses:
+        if not isinstance(s, dict) or s.get("context") != context:
+            continue
+        creator = s.get("creator") or {}
+        if creator_login is not None and str(creator.get("login") or "") != creator_login:
+            continue
+        if creator_type is not None and str(creator.get("type") or "") != creator_type:
+            continue
+        out.append(s)
+    return out
+
+
+def latest_status(statuses: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest status: GitHub lists newest first, but compare created_at when present."""
+    items = [s for s in statuses if isinstance(s, dict)]
+    if not items:
+        return None
+    if all(s.get("created_at") for s in items):
+        return max(items, key=lambda s: str(s.get("created_at")))
+    return items[0]
 
 
 def is_key_check(name: str) -> bool:
@@ -180,6 +301,40 @@ def summarize_check_runs(check_runs: Sequence[dict[str, Any]]) -> dict[str, Any]
         "can_skip_local_full_pytest": can_skip_full_pytest,
         "can_skip_local_pack": can_skip_pack,
     }
+
+
+
+def checkout_dirty_lines(
+    repo_dir: Path,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = run_cmd,
+    log_path: Path | None = None,
+) -> list[str]:
+    """Return uncommitted or untracked entries in an existing checkout, or [] if none."""
+    if not (repo_dir / ".git").exists():
+        return []
+    proc = runner(
+        ["git", "-C", str(repo_dir), "status", "--porcelain"],
+        log_path=log_path,
+        check=True,
+    )
+    return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def require_clean_checkout(
+    repo_dir: Path,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = run_cmd,
+    log_path: Path | None = None,
+) -> None:
+    """STOP before any reset or clean when the persistent checkout is dirty."""
+    dirty = checkout_dirty_lines(repo_dir, runner=runner, log_path=log_path)
+    if dirty:
+        raise WorkflowError(
+            f"checkout {repo_dir} is dirty ({len(dirty)} entries, first: {dirty[0].strip()}); "
+            "refusing to reset or clean it. Commit, stash or move the changes first.",
+            exit_code=2,
+        )
 
 
 def ensure_clean_checkout(
@@ -264,23 +419,52 @@ def check_version_consistency(repo_dir: Path) -> dict[str, Any]:
 
 
 def read_inflight_open_fails(inflight_path: Path) -> list[str]:
-    """Return any FAIL entries in an inflight log without a later DONE for the same sha."""
+    """Return FAIL entries in an inflight log without a later DONE pass for the same sha.
+
+    Two formats are read:
+    - script lines: "FAIL <time> <repo> <sha> ..." and "DONE <time> <repo> <sha> ..."
+    - validator log lines: "# <date> DONE (FAILED ...): ... @<sha> ..." and
+      "# <date> DONE (PASSED ...): ... @<sha> ..." (also PASSED WITH WARNINGS).
+    A later pass for the same sha (script DONE with a non-failure state, or
+    DONE (PASSED...)) closes an earlier failure.
+    """
     if not inflight_path.is_file():
         return []
     lines = inflight_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    done_shas: set[str] = set()
-    fail_entries: list[tuple[str, str]] = []
+    events: list[tuple[str, str, str]] = []  # (kind, sha, raw)
     for line in lines:
-        parts = line.strip().split()
+        raw = line.strip()
+        if not raw:
+            continue
+        body = raw.lstrip("#").strip() if raw.startswith("#") else raw
+        parts = body.split()
         if not parts:
             continue
+        sha = next((p.strip("@,;:()") for p in parts if SHORT_SHA_RE.match(p.strip("@,;:()"))), "")
+        upper = body.upper()
+        m = re.search(r"\bDONE\s*\((FAILED|PASSED)", upper)
+        if m:
+            events.append(("fail" if m.group(1) == "FAILED" else "pass", sha, raw))
+            continue
         tag = parts[0].upper()
-        sha = next((p for p in parts if SHORT_SHA_RE.match(p)), "")
-        if tag == "DONE" and sha:
-            done_shas.add(sha)
-        elif tag == "FAIL":
-            fail_entries.append((sha, line.strip()))
-    return [raw for sha, raw in fail_entries if not sha or sha not in done_shas]
+        if tag == "FAIL":
+            events.append(("fail", sha, raw))
+        elif tag == "DONE":
+            rest = " ".join(parts[1:]).lower()
+            failed = any(w in rest for w in (" failure", " error")) or rest.startswith(("failure", "error"))
+            events.append(("fail" if failed else "pass", sha, raw))
+    passed_after: dict[str, int] = {}
+    for i, (kind, sha, _) in enumerate(events):
+        if kind == "pass" and sha:
+            passed_after[sha] = i
+    out: list[str] = []
+    for i, (kind, sha, raw) in enumerate(events):
+        if kind != "fail":
+            continue
+        if sha and passed_after.get(sha, -1) > i:
+            continue
+        out.append(raw)
+    return out
 
 
 def append_inflight(inflight_path: Path, state: str, fields: Sequence[str]) -> str:
