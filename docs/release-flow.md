@@ -50,6 +50,44 @@ GitHub-hosted runners are shared org-wide. On the free plan the org can
 run 20 jobs at once across all repos. Keep at most 7 runs per repo in
 flight, except temporarily when the human grants the whole pool.
 
+## macOS checks run outside the blocking pipeline
+
+`pytest_macos` is not part of the blocking gate (`ci_gate` or
+`release.yml`). GitHub's free hosted `macos-latest` (`arm64`) runner
+pool can be congested, and GitHub cancels a queued job after 15 minutes
+when no hosted runner is acquired ("The job was not acquired by Runner
+of type hosted even after multiple attempts"). That cutoff is GitHub's
+and does not depend on the job's own `timeout-minutes: 60`.
+
+A `pytest_macos` job left in the blocking plan stalls release folds and
+PyPI publishing while it waits on that pool. So `pytest_macos` is
+removed from the plan lists in `ci/gate.toml`. The job definition may
+stay in `ci.yml`, unscheduled, or be called from a workflow outside the
+pipeline.
+
+### Out-of-pipeline macOS check (`macos-check.yml`, planned)
+
+The planned pattern is a separate workflow, `macos-check.yml`, for
+the-mill, repo-context-optimizer and md2xarticle. It is not required by
+`ci_gate` or by any branch or tag ruleset, so a red or cancelled macOS
+run never blocks a merge, a fold or a publish.
+
+- **Triggers.** An off-peak nightly `schedule`, for example 11:00 UTC
+  (3 AM PT), when GitHub's free macOS pool is quiet, and a manual
+  `workflow_dispatch`.
+- **Only when needed.** A small pre-check job on `ubuntu-latest`
+  compares the current head sha of `main` with the last successful
+  `macos-check.yml` run, through the GitHub API. On `schedule`, if
+  `main` has not moved since that green run, the `macos-latest` job
+  is skipped completely and no macOS runner is used. On
+  `workflow_dispatch`, the pre-check is bypassed and the macOS job runs
+  on demand.
+
+`macos-check.yml` is the planned target pattern. It is not yet rolled
+out to every product repo; the rollout waits until after
+repo-context-optimizer `0.3.8` ships. Dropping `pytest_macos` from
+the blocking `ci/gate.toml` gates is already under way.
+
 ## The CI gate must not hold a runner
 
 Never use a polling gate that holds a runner. On 2026-12-04, 18 polling
