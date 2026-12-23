@@ -19,6 +19,8 @@ Subcommands:
   wait-pypi         Check or poll release.yml and PyPI artifact digests.
   cut-next-release  Create and push next release branch, confirm ruleset.
   announce          Mark mill cards shipped and send release mill mail.
+  close-cards       Post-ship: move shipped cards to done, except cards
+                    that need a gardener remeasure (gardener closes those).
 
 Standard library only.
 """
@@ -856,6 +858,110 @@ def cmd_announce(
     }
 
 
+def _mill_prefix(args: argparse.Namespace, office: str | None) -> list[str]:
+    cmd = ["mill", "connect"]
+    if office:
+        cmd.extend(["--office", office])
+    cmd.extend(["-r", args.roster, args.desk, "--", "mill"])
+    return cmd
+
+
+def _card_ids(values: list[str], flag: str) -> list[str]:
+    ids: list[str] = []
+    for raw in values:
+        cid = str(raw).strip()
+        if not cid.isdigit():
+            raise wc.WorkflowError(f"{flag} expects numeric card IDs, got: {raw}")
+        if cid not in ids:
+            ids.append(cid)
+    return ids
+
+
+def _read_card(
+    args: argparse.Namespace,
+    office: str | None,
+    card_id: str,
+    runner: Callable[..., Any],
+) -> dict[str, Any]:
+    cmd = _mill_prefix(args, office) + ["todo", args.roster, card_id, "--full"]
+    proc = runner(cmd, check=False)
+    if proc.returncode != 0:
+        raise wc.WorkflowError(f"cannot read card {card_id}: {(proc.stderr or proc.stdout).strip()}")
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise wc.WorkflowError(f"cannot parse card {card_id} reply") from exc
+    rows = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not data.get("ok") or not rows:
+        raise wc.WorkflowError(f"card {card_id} not found on roster {args.roster}")
+    return rows[0]
+
+
+def cmd_close_cards(
+    args: argparse.Namespace,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    """Close shipped cards that do not need a gardener remeasure.
+
+    Per docs/release-flow.md ("Outcome remeasure, card closing and issue
+    handoff"): gardener closes cards that require a remeasure once
+    verified; the release desk closes all other shipped cards in the
+    release scope at post-ship. Closing is `mill pass ROSTER ID --done`.
+
+    Cards named with --remeasure-card are never closed here. Every other
+    --card is read first and closed only while it is `shipped`; a card
+    already `done` is skipped, and any other status is reported as not
+    closed. Nothing is written on --dry-run.
+    """
+    office = args.office or os.environ.get("MILL_OFFICE")
+    cards = _card_ids(list(args.card or []), "--card")
+    remeasure = _card_ids(list(args.remeasure_card or []), "--remeasure-card")
+    if not cards and not remeasure:
+        raise wc.WorkflowError("close-cards needs at least one --card or --remeasure-card")
+
+    closed: list[str] = []
+    left_for_gardener: list[str] = []
+    skipped: dict[str, str] = {}
+    commands: list[list[str]] = []
+
+    for cid in remeasure:
+        left_for_gardener.append(cid)
+    for cid in cards:
+        if cid in remeasure:
+            continue
+        if args.dry_run:
+            cmd = _mill_prefix(args, office) + ["pass", args.roster, cid, "--done"]
+            commands.append(cmd)
+            closed.append(cid)
+            continue
+        card = _read_card(args, office, cid, runner)
+        status = str(card.get("status") or "")
+        if status == "done":
+            skipped[cid] = "already done"
+            continue
+        if status != "shipped":
+            skipped[cid] = f"status {status or 'unknown'}, not shipped"
+            continue
+        cmd = _mill_prefix(args, office) + ["pass", args.roster, cid, "--done"]
+        if args.evidence:
+            cmd.extend(["--evidence", args.evidence])
+        commands.append(cmd)
+        runner(cmd, check=True)
+        closed.append(cid)
+
+    return {
+        "subcommand": "close-cards",
+        "dry_run": args.dry_run,
+        "repo": args.repo,
+        "version": args.version,
+        "closed": closed,
+        "left_for_gardener": left_for_gardener,
+        "skipped": skipped,
+        "card_commands": commands,
+    }
+
+
 def format_compact(result: dict[str, Any]) -> str:
     sub = result.get("subcommand", "release")
     tag = "dry-run" if result.get("dry_run") else "ok"
@@ -913,6 +1019,14 @@ def format_compact(result: dict[str, Any]) -> str:
         return (
             f"[{tag}] announce: {result['repo']} version={result['version']} "
             f"cards={len(result['cards'])} mail_sent={result['mail_sent']}"
+        )
+    if sub == "close-cards":
+        skipped = ",".join(f"{k}:{v}" for k, v in result["skipped"].items()) or "none"
+        return (
+            f"[{tag}] close-cards: {result['repo']} version={result['version']} "
+            f"closed={','.join(result['closed']) or 'none'} "
+            f"left_for_gardener={','.join(result['left_for_gardener']) or 'none'} "
+            f"skipped={skipped}"
         )
     return json.dumps(result, sort_keys=True)
 
@@ -992,6 +1106,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_ann.add_argument("--desk", default="release", help="Sending desk name")
     p_ann.add_argument("--body-file", help="File containing release announcement body")
 
+    p_close = sub.add_parser(
+        "close-cards",
+        help="Post-ship: close shipped cards that need no gardener remeasure",
+    )
+    _add_shared_args(p_close)
+    p_close.add_argument("--card", action="append", default=[], help="Shipped card ID in the release scope (repeatable)")
+    p_close.add_argument(
+        "--remeasure-card",
+        action="append",
+        default=[],
+        help="Card ID that requires a gardener remeasure; left shipped for gardener to close (repeatable)",
+    )
+    p_close.add_argument("--evidence", help="Evidence text stored on each closed card")
+    p_close.add_argument("--office", help="Mill office name (defaults to MILL_OFFICE env var)")
+    p_close.add_argument("--roster", default="the-mill", help="Mill roster name")
+    p_close.add_argument("--desk", default="release", help="Acting desk name")
+
     return root
 
 
@@ -1005,6 +1136,7 @@ DISPATCH = {
     "wait-pypi": cmd_wait_pypi,
     "cut-next-release": cmd_cut_next_release,
     "announce": cmd_announce,
+    "close-cards": cmd_close_cards,
 }
 
 

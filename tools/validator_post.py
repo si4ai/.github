@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Post a validator commit status, update inflight, and send mill mail.
 
+With --verdict-comment and --pr, first post the fixed-schema, public-safe
+verdict evidence comment on the PR (tools/verdict_comment.py), after the
+pre-post hygiene gate passes, and use the comment html_url as target_url
+on the validator commit status for that head sha. One comment is posted
+per reviewed head sha: a rerun on the same sha reuses the existing one.
+
 Re-verifies that the target PR/branch head SHA has not moved and that no
 existing commit status for --context exists on --sha before mutating.
 Line 1 of the outgoing mill mail always carries repo, ref, SHA, state,
@@ -17,6 +23,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+import verdict_comment as vc
 import workflow_common as wc
 
 VALIDATOR_TYPE = "Bot"
@@ -77,6 +84,69 @@ def load_mail_body(
     return f"{header}\n\n{extra}\n"
 
 
+def ensure_verdict_comment(
+    args: argparse.Namespace,
+    *,
+    gate: vc.PublicCommentGate | None = None,
+    runner: Callable[..., Any] = wc.run_cmd,
+) -> dict[str, Any]:
+    """Render, gate, and post (or reuse) the verdict comment for --sha on --pr.
+
+    Returns the comment body, its html_url, and whether it was posted now.
+    Nothing is posted when the gate rejects the text or on --dry-run.
+    """
+    if args.pr is None:
+        raise wc.WorkflowError("--verdict-comment needs --pr (the comment goes on the PR)")
+    if args.target_url:
+        raise wc.WorkflowError(
+            "--target-url cannot be combined with --verdict-comment; "
+            "the status target_url is the posted comment html_url"
+        )
+    comment = vc.VerdictComment(
+        verdict=args.verdict or vc.default_verdict(args.state),
+        head_sha=args.sha,
+        ci=args.ci_summary or "",
+        targeted_tests=args.tests_summary or "",
+        mutants=args.mutants_summary or "",
+        hygiene=args.hygiene_summary or "",
+        warnings=args.warnings or "none",
+    )
+    comment.validate(args.state)
+    body = comment.render()
+    (gate or vc.PublicCommentGate()).check(body)
+
+    listing = f"repos/{args.repo}/issues/{args.pr}/comments?per_page=100"
+    existing = vc.find_existing_comment(
+        wc.gh_api_json(listing, runner=runner, paginate=True) or [],
+        sha=args.sha,
+        login=args.validator_login or None,
+    )
+    if existing is not None:
+        return {
+            "body": str(existing.get("body") or ""),
+            "html_url": existing.get("html_url"),
+            "comment_id": existing.get("id"),
+            "posted_new": False,
+        }
+    if args.dry_run:
+        return {"body": body, "html_url": None, "comment_id": "DRY_RUN", "posted_new": False}
+    posted = wc.gh_api_json(
+        f"repos/{args.repo}/issues/{args.pr}/comments",
+        method="POST",
+        fields={"body": body},
+        runner=runner,
+    )
+    html_url = posted.get("html_url") if isinstance(posted, dict) else None
+    if not html_url:
+        raise wc.WorkflowError("posted verdict comment has no html_url; status not posted")
+    return {
+        "body": body,
+        "html_url": html_url,
+        "comment_id": posted.get("id"),
+        "posted_new": True,
+    }
+
+
 def run_post(
     args: argparse.Namespace,
     *,
@@ -119,6 +189,12 @@ def run_post(
     if args.target_url:
         fields["target_url"] = args.target_url
 
+    comment: dict[str, Any] | None = None
+    if args.verdict_comment:
+        comment = ensure_verdict_comment(args, runner=runner)
+        if comment["html_url"]:
+            fields["target_url"] = str(comment["html_url"])
+
     endpoint = f"repos/{args.repo}/statuses/{args.sha}"
     posted_new = True
     if args.dry_run:
@@ -127,6 +203,10 @@ def run_post(
         previous is not None
         and str(previous.get("state")) == args.state
         and str(previous.get("description") or "") == args.description
+        and (
+            "target_url" not in fields
+            or str(previous.get("target_url") or "") == fields["target_url"]
+        )
         and not args.repost_same
     ):
         # Same verdict already posted: keep it, still update inflight and send mail.
@@ -207,6 +287,11 @@ def run_post(
         "copy_desks": copy_desks,
         "status_endpoint": endpoint,
         "status_fields": fields,
+        "comment_requested": bool(args.verdict_comment),
+        "comment_body": (comment or {}).get("body"),
+        "comment_url": (comment or {}).get("html_url"),
+        "comment_id": (comment or {}).get("comment_id"),
+        "comment_posted_new": (comment or {}).get("posted_new", False),
         "inflight_line": inflight_line,
         "mail_sent": mail_sent,
         "mail_command": mail_argv,
@@ -222,6 +307,11 @@ def format_compact(result: dict[str, Any]) -> str:
     ]
     if result["inflight_line"]:
         lines.append(f"[{tag}] inflight: {result['inflight_line']}")
+    if result["comment_requested"]:
+        lines.append(
+            f"[{tag}] comment: url={result['comment_url'] or 'none'} "
+            f"posted_new={result['comment_posted_new']}"
+        )
     if result["mail_command"]:
         cmd_preview = " ".join(result["mail_command"])
         lines.append(f"[{tag}] mail: line1=({result['mail_first_line']}) cmd=({cmd_preview})")
@@ -229,7 +319,7 @@ def format_compact(result: dict[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Post validator commit status and send mill mail.")
+    p = argparse.ArgumentParser(description="Post validator commit status, optional verdict comment, and send mill mail.")
     p.add_argument("--repo", required=True, help="GitHub repository (OWNER/REPO)")
     p.add_argument("--sha", required=True, help="Exact 40-char head commit SHA")
     target = p.add_mutually_exclusive_group()
@@ -269,6 +359,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--roster", default="the-mill", help="Mill roster name")
     p.add_argument("--desk", default="validator", help="Sending desk name")
     p.add_argument("--skip-mail", action="store_true", help="Do not send mill mail")
+    c = p.add_argument_group(
+        "verdict comment",
+        "Post the fixed-schema public-safe verdict comment on --pr first and link it from the status",
+    )
+    c.add_argument(
+        "--verdict-comment",
+        action="store_true",
+        help="Post (or reuse) the verdict evidence comment on --pr and set status target_url to its html_url",
+    )
+    c.add_argument(
+        "--verdict",
+        choices=list(vc.VERDICTS),
+        help="Comment verdict (default: PASS on success, FAIL on failure)",
+    )
+    c.add_argument("--ci-summary", help="CI summary for the comment checks line")
+    c.add_argument("--tests-summary", help="Targeted tests summary for the comment checks line")
+    c.add_argument("--mutants-summary", help="Mutants summary for the comment checks line (use 'none' if not run)")
+    c.add_argument("--hygiene-summary", help="Hygiene summary for the comment checks line")
+    c.add_argument("--warnings", default="none", help="Warnings or deficiencies (default: none)")
     p.add_argument("--dry-run", action="store_true", help="Verify only; make no mutations")
     p.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
     return p
