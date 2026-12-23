@@ -211,5 +211,5 @@ steps. md2xarticle still runs its older gate that waits for the jobs
 | the-mill | yes | no (its selector picks whole suites, run once per change) | `pytest_windows` (on `release/0.8.20`, folds into `main` next) | the `validator` status, `main` ruleset |
 | repo-context-optimizer | yes | yes | `pytest_windows` | the `validator` status, `main` ruleset |
 | md2xarticle | yes | yes | `pytest` and `package` Windows cells | the `grok-bot` desk, not a required check |
-| si4ai/.github | being added | no | being added | the `validator` status, `main` ruleset |
+| si4ai/.github | yes | no | `fixtures_windows` | none (PRs into `main` merge on green CI; `main` ruleset `28240770` requires `fixtures` and `ci_gate`) |
 | grokbot-wake-relay | being added | no | being added | none (no ruleset) |

@@ -50,6 +50,44 @@ GitHub-hosted runners are shared org-wide. On the free plan the org can
 run 20 jobs at once across all repos. Keep at most 7 runs per repo in
 flight, except temporarily when the human grants the whole pool.
 
+## macOS checks run outside the blocking pipeline
+
+`pytest_macos` is not part of the blocking gate (`ci_gate` or
+`release.yml`). GitHub's free hosted `macos-latest` (`arm64`) runner
+pool can be congested, and GitHub cancels a queued job after 15 minutes
+when no hosted runner is acquired ("The job was not acquired by Runner
+of type hosted even after multiple attempts"). That cutoff is GitHub's
+and does not depend on the job's own `timeout-minutes: 60`.
+
+A `pytest_macos` job left in the blocking plan stalls release folds and
+PyPI publishing while it waits on that pool. So `pytest_macos` is
+removed from the plan lists in `ci/gate.toml`. The job definition may
+stay in `ci.yml`, unscheduled, or be called from a workflow outside the
+pipeline.
+
+### Out-of-pipeline macOS check (`macos-check.yml`, planned)
+
+The planned pattern is a separate workflow, `macos-check.yml`, for
+the-mill, repo-context-optimizer and md2xarticle. It is not required by
+`ci_gate` or by any branch or tag ruleset, so a red or cancelled macOS
+run never blocks a merge, a fold or a publish.
+
+- **Triggers.** An off-peak nightly `schedule`, for example 11:00 UTC
+  (3 AM PT), when GitHub's free macOS pool is quiet, and a manual
+  `workflow_dispatch`.
+- **Only when needed.** A small pre-check job on `ubuntu-latest`
+  compares the current head sha of `main` with the last successful
+  `macos-check.yml` run, through the GitHub API. On `schedule`, if
+  `main` has not moved since that green run, the `macos-latest` job
+  is skipped completely and no macOS runner is used. On
+  `workflow_dispatch`, the pre-check is bypassed and the macOS job runs
+  on demand.
+
+`macos-check.yml` is the planned target pattern. It is not yet rolled
+out to every product repo; the rollout waits until after
+repo-context-optimizer `0.3.8` ships. Dropping `pytest_macos` from
+the blocking `ci/gate.toml` gates is already under way.
+
 ## The CI gate must not hold a runner
 
 Never use a polling gate that holds a runner. On 2026-12-04, 18 polling
@@ -244,3 +282,42 @@ shape. Only the test jobs differ, listed in each repo's `ci/gate.toml`.
   and never with twine.
 - **Per repo.** Test lists stay in each repo. Only the-mill has the SQL
   and no-SQL suites; RCO keeps its own validator checks as fold jobs.
+
+## Gardener PR remeasure comment
+
+On release, fold and bump PRs, gardener posts a remeasure comment as
+`si4ai-gardener[bot]`. The comment is informational only and is never a
+merge-gate status. Gardener posts at most one comment per reviewed sha.
+
+The comment uses a compact fixed schema:
+
+- verdict: `CLEAN`, `PASS WITH WARNINGS` or `FAIL`.
+- measurement type: `tool-level`, `cold-agent` or `unmeasured`.
+- `measured_sha` and `pr_head_sha`: note a bump-only diff, or flag the
+  comment stale if code changed.
+- a summary of checks and timings.
+- non-blocking nits, or `none`.
+
+It uses the same public-safe pre-post hygiene scanner as the validator
+(see the verdict comment in
+[validator-pass.md](validator-pass.md#verdict-comment)): no personal
+names, `/workspace` paths, hostnames, IPs, emails, secrets, or internal
+mill letter or card IDs.
+
+Timing: do not open an early draft fold PR just to host a comment. If a
+PR already exists at the measured sha, comment right away. Otherwise
+post on the fold PR (`release/X.Y.Z` into `main`) once the release desk
+opens it.
+
+## Outcome remeasure, card closing and issue handoff
+
+We remeasure outcomes, and gardener is the primary desk that
+remeasures.
+
+- **Card closing.** Gardener closes cards that require a remeasure once
+  verified. The release desk closes all other shipped cards in the
+  release scope at post-ship.
+- **Issue handoff.** Any bugs or shortcomings surfaced by CI, a
+  validator Pass or a remeasure are handed off to the owning builder
+  (builder, gardener for docs and skills, `wall-ui`, typesetter,
+  `grok-tui` and others).

@@ -2,7 +2,8 @@
 
 Usage:
   python tools/check_pr_text.py event        # the text of the triggering event
-  python tools/check_pr_text.py sweep        # every PR and issue title, body, comment, review
+  python tools/check_pr_text.py sweep [--state open|all] [--since-hours N]
+                                            # PR and issue titles, bodies, comments, reviews
   python tools/check_pr_text.py file PATH... # local text files (a body before posting)
 
 GitHub keeps every revision of a PR or issue body in its edit history, so a
@@ -31,6 +32,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -199,10 +201,22 @@ def _all(url: str, token: str) -> list:
     return out
 
 
-def sweep_texts(repo: str, token: str) -> list[tuple[str, str]]:
+def _since_iso(hours: float) -> str:
+    dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sweep_texts(
+    repo: str,
+    token: str,
+    *,
+    state: str = "all",
+    since: str = "",
+) -> list[tuple[str, str]]:
     base = f"{API}/repos/{repo}"
+    since_q = f"&since={since}" if since else ""
     texts: list[tuple[str, str]] = []
-    for it in _all(f"{base}/issues?state=all&per_page=100", token):
+    for it in _all(f"{base}/issues?state={state}&per_page=100{since_q}", token):
         what = "PR" if "pull_request" in it else "issue"
         bot = _author_is_bot(it)
         texts += [
@@ -211,11 +225,13 @@ def sweep_texts(repo: str, token: str) -> list[tuple[str, str]]:
         ]
         if what == "PR":  # review bodies: no workflow runs on a review event (#823, F122)
             for rv in _all(f"{base}/pulls/{it['number']}/reviews?per_page=100", token):
+                if since and (rv.get("submitted_at") or "") < since:
+                    continue
                 texts.append((f"PR #{it['number']} review {rv['id']}", rv.get("body") or ""))
-    for c in _all(f"{base}/issues/comments?per_page=100", token):
+    for c in _all(f"{base}/issues/comments?per_page=100{since_q}", token):
         n = (c.get("issue_url") or "").rsplit("/", 1)[-1]
         texts.append((f"#{n} comment {c['id']}", c.get("body") or ""))
-    for c in _all(f"{base}/pulls/comments?per_page=100", token):
+    for c in _all(f"{base}/pulls/comments?per_page=100{since_q}", token):
         n = (c.get("pull_request_url") or "").rsplit("/", 1)[-1]
         texts.append((f"#{n} review comment {c['id']}", c.get("body") or ""))
     return texts
@@ -287,7 +303,28 @@ def main(argv: list[str] | None = None) -> int:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
             texts = event_texts(name, event)
         elif argv[0] == "sweep":
-            texts = sweep_texts(os.environ["GITHUB_REPOSITORY"], os.environ.get("GITHUB_TOKEN", ""))
+            state = "all"
+            since = ""
+            i = 1
+            while i < len(argv):
+                if argv[i] == "--state" and i + 1 < len(argv) and argv[i + 1] in ("open", "all"):
+                    state = argv[i + 1]
+                    i += 2
+                elif argv[i] == "--since-hours" and i + 1 < len(argv):
+                    hours = float(argv[i + 1])
+                    if hours <= 0:
+                        raise ValueError("--since-hours must be positive")
+                    since = _since_iso(hours)
+                    i += 2
+                else:
+                    print(__doc__.strip())
+                    return 2
+            texts = sweep_texts(
+                os.environ["GITHUB_REPOSITORY"],
+                os.environ.get("GITHUB_TOKEN", ""),
+                state=state,
+                since=since,
+            )
         else:
             texts = [(p, Path(p).read_text(encoding="utf-8", errors="replace")) for p in argv[1:]]
     except (KeyError, OSError, ValueError, urllib.error.URLError) as exc:

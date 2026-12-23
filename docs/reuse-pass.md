@@ -20,7 +20,7 @@ shows. A later run recomputes it and skips only on an exact match:
 | tree | the tree of the tested checkout (for a pull request, GitHub's merge of head and base) |
 | wf | the blob sha of the workflow file |
 | lock | a hash of the lock or constraints files |
-| base | the pull request base sha (which tests were selected) |
+| base | the pull request base sha (which tests were selected), or `none` on `merge_group` / `push` |
 
 Any code change changes the tree, so a changed file always runs fresh. An
 empty part (a self-hosted runner with no image version) makes no key, and the
@@ -35,21 +35,26 @@ cache or an artifact a job wrote:
   timed_out decide; cancelled, skipped and unfinished runs are ignored, so a
   newer failure overrides an older pass and a newer cancelled run does not hide it);
 - its workflow run is in this repository, from this repository's own branch
-  (not a fork), with event `pull_request` (never `pull_request_target`), in the
+  (not a fork), with event `pull_request`, `merge_group` or `push` (never `pull_request_target`), in the
   caller workflow;
 - the job concluded success and its step list has the recorded key with
   conclusion success.
 
-Where it looks: the head commit and the pull request's other commits that
-have the head's tree. The API has no index from a tree to commits, so a pass
-elsewhere is not found and the job runs (the safe side).
+Where it looks: on a pull request, the head commit and the pull request's other
+commits that have the head's tree; on `merge_group` and `push` (including `v*`
+release tags, where no `PR_NUMBER` exists), the head commit plus recent same-repo
+workflow runs whose `head_commit.tree_id` matches the fingerprint tree. The API
+has no global index from a tree to commits, so a pass outside those candidates
+is not found and the job runs (the safe side).
 
 ## Never skips
 
-An event other than `pull_request` (merge group, push, tag, dispatch), a pull
-request onto the `never-base` branch (default `main`, so a fold into main runs
-every job fresh), and a pull request from a fork. The policy decides before any
-API call.
+`workflow_dispatch`, `pull_request_target`, `schedule`, a pull request onto
+the `never-base` branch (default `main`, so a fold PR onto main runs every
+job fresh), and a pull request from a fork. Once `merge_group` passes on a
+tree, `push` to `main` and `push` of a `v*` tag on that exact same tree can
+reuse the passing heavy jobs without rerunning them. The policy decides before
+any API call.
 
 ## Errors are red
 
@@ -89,7 +94,9 @@ job. Its `ci_gate` job passes the reuse job's outputs to `judge`, which counts
 a skipped planned job as passed only when it proves the skip again:
 
 - the reuse job succeeded and the event may skip at all (the same policy as
-  above, so merge groups, pushes and pull requests onto main never count a skip);
+  above, so pull requests onto main, forks, dispatches and `pull_request_target`
+  never count a skip, while `merge_group` and `push`/`tag` may reuse a matching
+  tree fingerprint);
 - `passed` links the job to an earlier workflow job and `keys` gives its key;
 - a fresh lookup finds that same run as the newest conclusive result for the
   job, a success, with that key step.

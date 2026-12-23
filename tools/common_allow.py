@@ -37,3 +37,24 @@ COMMON = load()
 ANYWHERE = COMMON["anywhere"]
 LINE_START = COMMON["line_start"]
 ADDRESS = COMMON["address"]
+
+ENGLISH_PATH = Path(__file__).resolve().parent / "english_words.txt"
+
+
+def load_english(path: Path = ENGLISH_PATH) -> frozenset[str]:
+    """Ordinary English words from english_words.txt (lower case, ASCII).
+
+    Added to the ordinary-word set (vocab) of the name-token checks, never
+    to the mid-line allow list. A missing file adds nothing, which is
+    stricter, never looser.
+    """
+    try:
+        lines = path.read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return frozenset()
+    return frozenset(
+        w for w in (ln.split("#", 1)[0].strip().casefold() for ln in lines) if w
+    )
+
+
+ENGLISH = load_english()

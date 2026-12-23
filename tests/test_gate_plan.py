@@ -291,8 +291,8 @@ class ReuseJudge(unittest.TestCase):
 
         probs, ok = self.verdict(no_api, needs=reuse_needs(reuse_result="failure"))
         self.assertEqual(ok, set())
-        for over in ({"EVENT_NAME": "merge_group"}, {"EVENT_NAME": "push"}, {"PR_BASE_REF": "main"},
-                     {"PR_HEAD_REPO": "someone/example"}):
+        for over in ({"EVENT_NAME": "workflow_dispatch"}, {"EVENT_NAME": "pull_request_target"},
+                     {"PR_BASE_REF": "main"}, {"PR_HEAD_REPO": "someone/example"}):
             with self.subTest(over=over):
                 probs, ok = self.verdict(no_api, dict(REUSE_ENV, **over))
                 self.assertEqual(ok, set())
@@ -308,6 +308,69 @@ class ReuseJudge(unittest.TestCase):
         unplanned = {"select": {"result": "success"}, "reuse": {"result": "success"}, JOB: {"result": "skipped"}}
         self.assertEqual(gp.judge(unplanned, ["reuse"], {JOB}), [])
         self.assertTrue(gp.judge(dict(unplanned, **{JOB: {"result": "success"}}), ["reuse"], {JOB}))
+
+
+    def test_push_and_tag_reuse_earlier_merge_group_pass_without_pr_number(self) -> None:
+        mq_sha = "d" * 40
+        tree_key = trp.rp.key_for(JOB, dict(trp.COMPS, base="none"))
+        mq_link = f"https://github.com/{trp.REPO}/actions/runs/500/job/7"
+        wf_runs = [{
+            "head_sha": mq_sha,
+            "event": "merge_group",
+            "repository": {"full_name": trp.REPO},
+            "head_repository": {"full_name": trp.REPO},
+            "head_commit": {"tree_id": trp.COMPS["tree"]},
+        }]
+        api = trp.Api(
+            [trp.cr(7, "success", OLDER, sha=mq_sha)],
+            key=tree_key,
+            run_over={"event": "merge_group", "path": trp.WF + "@refs/heads/gh-readonly-queue/main/pr-9"},
+            workflow_runs=wf_runs,
+        )
+        for push_ref in ("refs/heads/main", "refs/tags/v0.3.4"):
+            with self.subTest(push_ref=push_ref):
+                env = {
+                    "EVENT_NAME": "push",
+                    "PUSH_REF": push_ref,
+                    "GITHUB_REPOSITORY": trp.REPO,
+                    "HEAD_SHA": trp.HEAD,
+                    "GH_TOKEN": "x",
+                    "REUSED": json.dumps({JOB: mq_link}),
+                    "REUSE_KEYS": json.dumps({JOB: tree_key}),
+                }
+                probs, ok = self.verdict(api, env=env)
+                self.assertEqual(probs, [])
+                self.assertEqual(ok, {JOB})
+
+    def test_push_with_different_tree_or_newer_failure_fails_closed(self) -> None:
+        mq_sha = "d" * 40
+        tree_key = trp.rp.key_for(JOB, dict(trp.COMPS, base="none"))
+        mq_link = f"https://github.com/{trp.REPO}/actions/runs/500/job/7"
+        wf_runs = [{
+            "head_sha": mq_sha,
+            "event": "merge_group",
+            "repository": {"full_name": trp.REPO},
+            "head_repository": {"full_name": trp.REPO},
+            "head_commit": {"tree_id": trp.COMPS["tree"]},
+        }]
+        api = trp.Api(
+            [trp.cr(7, "success", OLDER, sha=mq_sha), trp.cr(8, "failure", NEWER, sha=trp.HEAD)],
+            key=tree_key,
+            run_over={"event": "merge_group"},
+            workflow_runs=wf_runs,
+        )
+        env = {
+            "EVENT_NAME": "push",
+            "PUSH_REF": "refs/tags/v0.3.4",
+            "GITHUB_REPOSITORY": trp.REPO,
+            "HEAD_SHA": trp.HEAD,
+            "GH_TOKEN": "x",
+            "REUSED": json.dumps({JOB: mq_link}),
+            "REUSE_KEYS": json.dumps({JOB: tree_key}),
+        }
+        probs, ok = self.verdict(api, env=env)
+        self.assertEqual(ok, set())
+        self.assertTrue(any("no passing run" in p for p in probs), probs)
 
     def test_cli_judge_without_reuse_env_calls_no_api(self) -> None:
         planned = ["pytest"]
