@@ -282,3 +282,42 @@ shape. Only the test jobs differ, listed in each repo's `ci/gate.toml`.
   and never with twine.
 - **Per repo.** Test lists stay in each repo. Only the-mill has the SQL
   and no-SQL suites; RCO keeps its own validator checks as fold jobs.
+
+## Gardener PR remeasure comment
+
+On release, fold and bump PRs, gardener posts a remeasure comment as
+`si4ai-gardener[bot]`. The comment is informational only and is never a
+merge-gate status. Gardener posts at most one comment per reviewed sha.
+
+The comment uses a compact fixed schema:
+
+- verdict: `CLEAN`, `PASS WITH WARNINGS` or `FAIL`.
+- measurement type: `tool-level`, `cold-agent` or `unmeasured`.
+- `measured_sha` and `pr_head_sha`: note a bump-only diff, or flag the
+  comment stale if code changed.
+- a summary of checks and timings.
+- non-blocking nits, or `none`.
+
+It uses the same public-safe pre-post hygiene scanner as the validator
+(see the verdict comment in
+[validator-pass.md](validator-pass.md#verdict-comment)): no personal
+names, `/workspace` paths, hostnames, IPs, emails, secrets, or internal
+mill letter or card IDs.
+
+Timing: do not open an early draft fold PR just to host a comment. If a
+PR already exists at the measured sha, comment right away. Otherwise
+post on the fold PR (`release/X.Y.Z` into `main`) once the release desk
+opens it.
+
+## Outcome remeasure, card closing and issue handoff
+
+We remeasure outcomes, and gardener is the primary desk that
+remeasures.
+
+- **Card closing.** Gardener closes cards that require a remeasure once
+  verified. The release desk closes all other shipped cards in the
+  release scope at post-ship.
+- **Issue handoff.** Any bugs or shortcomings surfaced by CI, a
+  validator Pass or a remeasure are handed off to the owning builder
+  (builder, gardener for docs and skills, `wall-ui`, typesetter,
+  `grok-tui` and others).
