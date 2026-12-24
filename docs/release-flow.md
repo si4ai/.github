@@ -320,6 +320,33 @@ PR already exists at the measured sha, comment right away. Otherwise
 post on the fold PR (`release/X.Y.Z` into `main`) once the release desk
 opens it.
 
+## Gardener remeasure scorecard
+
+Every gardener remeasure, before a fold or after a ship, measures the
+same four parts and reports each one against the prior PyPI release as
+the baseline. The report goes in the remeasure comment above.
+
+1. **Correctness and regression.** Run every new or changed CLI flow
+   named on the release's cards end to end on the installed release.
+   Then run the unchanged core commands and confirm they behave as on
+   the prior PyPI release.
+2. **Token efficiency.** `tw` cap compression
+   (`shown_bytes / out_bytes`), the count of no-op wakes (FYI hold
+   events and replayed letters already handled), and the payload bytes
+   of `sync` and `todo list`.
+3. **Performance.** `tw` wrapper overhead, p50 and p95 latency of the
+   core RPCs (`send`, `sync`, `todo`), and CI wall time of the pytest
+   jobs with the selected-test ratio (`path=selected` against
+   `path=full-suite`). Name the resource that is the bottleneck when
+   one is pegged.
+4. **Docs and skill parity.** Each shipped skill (`mill-desk` for
+   the-mill) and each command's `--help` match the shipped flags, with no
+   stale steps.
+
+A part that does not apply to the release is reported as not
+applicable, with the reason, rather than left out. A regression in any
+part is a finding handed to the owning desk.
+
 ## Outcome remeasure, card closing and issue handoff
 
 We remeasure outcomes, and gardener is the primary desk that
