@@ -359,3 +359,16 @@ remeasures.
   validator Pass or a remeasure are handed off to the owning builder
   (builder, gardener for docs and skills, `wall-ui`, typesetter,
   `grok-tui` and others).
+
+## Where a release bug gets fixed
+
+Guidance, not a gate. It depends on when the repo can remeasure.
+
+- Repos that remeasure before the ship (repo-context-optimizer,
+  hybrid-classifier and the rest): fix a bug found in remeasure or
+  validation on the release branch, before that release ships.
+- Repos that must ship and install to remeasure (the-mill): a blocker
+  found in the rc1 remeasure, before the final tag is cut, gets an rc2
+  fix through the pre-release steps above. Once the final tag is cut,
+  or after ship and install, fix the bug in the next release; do not
+  re-tag or re-publish.
