@@ -65,28 +65,39 @@ removed from the plan lists in `ci/gate.toml`. The job definition may
 stay in `ci.yml`, unscheduled, or be called from a workflow outside the
 pipeline.
 
-### Out-of-pipeline macOS check (`macos-check.yml`, planned)
+### Out-of-pipeline macOS check (`macos-check.yml`)
 
-The planned pattern is a separate workflow, `macos-check.yml`, for
-the-mill, repo-context-optimizer and md2xarticle. It is not required by
-`ci_gate` or by any branch or tag ruleset, so a red or cancelled macOS
-run never blocks a merge, a fold or a publish.
+A separate workflow, `.github/workflows/macos-check.yml`, runs the macOS
+tests for the-mill, repo-context-optimizer and md2xarticle. It is not
+required by `ci_gate` or by any branch or tag ruleset, so a red or
+cancelled macOS run never blocks a merge, a fold or a publish.
 
-- **Triggers.** An off-peak nightly `schedule`, for example 11:00 UTC
-  (3 AM PT), when GitHub's free macOS pool is quiet, and a manual
-  `workflow_dispatch`.
-- **Only when needed.** A small pre-check job on `ubuntu-latest`
-  compares the current head sha of `main` with the last successful
-  `macos-check.yml` run, through the GitHub API. On `schedule`, if
-  `main` has not moved since that green run, the `macos-latest` job
-  is skipped completely and no macOS runner is used. On
-  `workflow_dispatch`, the pre-check is bypassed and the macOS job runs
-  on demand.
+- **Triggers.** A staggered off-peak nightly `schedule`, when GitHub's
+  free macOS pool is quiet: the-mill at 11:00 UTC (3:00 AM PT), cron
+  `0 11 * * *`; repo-context-optimizer at 11:20 UTC (3:20 AM PT), cron
+  `20 11 * * *`; md2xarticle at 11:40 UTC (3:40 AM PT), cron
+  `40 11 * * *`. A manual `workflow_dispatch` runs it on demand.
+- **Only when needed.** A small pre-check job, `check_needed`, on
+  `ubuntu-latest` reads the earlier `macos-check.yml` runs on `main`
+  through the GitHub API and compares their head sha with the current
+  head sha of `main`. On `schedule`, if that sha already has a
+  successful run, the `macos-latest` job is skipped completely and no
+  macOS runner is used. On `workflow_dispatch`, the pre-check is
+  bypassed and the macOS job always runs.
+- **3-try cap.** On `schedule`, if the unchanged head sha of `main`
+  already has 3 earlier completed runs that ended in failure,
+  cancellation or timeout, the pre-check skips the macOS job
+  (`retry_cap_reached`) instead of retrying every night. A new commit
+  on `main` starts the count again, and a manual `workflow_dispatch`
+  still runs the macOS job.
 
-`macos-check.yml` is the planned target pattern. It is not yet rolled
-out to every product repo; the rollout waits until after
-repo-context-optimizer `0.3.8` ships. Dropping `pytest_macos` from
-the blocking `ci/gate.toml` gates is already under way.
+GitHub runs `schedule` and `workflow_dispatch` workflows only from the
+default branch, so the workflow becomes active for nightly and on-demand
+runs once it is on `main`. It reaches `main` through the normal release
+branch fold, with the validator Pass on that fold. A fold that carries
+only this workflow is workflow-only: no version bump and no PyPI
+publish follows it. `pytest_macos` is already out of the blocking
+`ci/gate.toml` plans.
 
 ## The CI gate must not hold a runner
 
