@@ -120,6 +120,50 @@ class TestPublicCommentGate(unittest.TestCase):
     def test_non_ascii_rejected(self) -> None:
         self.assertBlocked("warnings: ok \u2014 fine", "non-ascii")
 
+    def test_lowercase_and_all_caps_personal_names_rejected(self) -> None:
+        names = [bytes(b).decode() for b in ([65, 108, 108, 101, 110], [74, 111, 114, 100, 97, 110],
+                                            [77, 97, 114, 116, 105, 110, 101, 122])]
+        for name in names:
+            for variant in (name.lower(), name.upper()):
+                for text in (f"warnings: reviewed by {variant}", f"{variant} reviewed the change",
+                             f"warnings: {variant}"):
+                    with self.subTest(text=text):
+                        self.assertBlocked(text, "personal name")
+
+    def test_line_start_personal_name_rejected(self) -> None:
+        name = bytes([74, 111, 114, 100, 97, 110]).decode()
+        for text in (name, f"{name} reviewed", f"warnings: none\n{name} reviewed",
+                     f"checks: ok. {name} reran the suite"):
+            with self.subTest(text=text):
+                self.assertBlocked(text, "personal name")
+
+    def test_ordinary_words_roles_and_technical_words_allowed_in_any_case(self) -> None:
+        for text in ("warnings: builder and release agree; gardener remeasures",
+                     "checks: ci_gate green, incl fixtures; reusing the cached run",
+                     "checks: PASS and FAIL recorded; CPU and DNS checks ok",
+                     "checks: ruff, mypy and pytest passed; apps lint clean",
+                     "warnings: none"):
+            with self.subTest(text=text):
+                self.assertEqual(self.gate.findings(text), [])
+
+    def test_https_urls_allowed_but_local_paths_still_rejected(self) -> None:
+        for url in ("https://github.com/si4ai/example/pull/50#issuecomment-9001",
+                    "http://example.com/x", "HTTPS://example.com/x",
+                    "https://example.com/Users/page"):
+            with self.subTest(url=url):
+                self.assertEqual(self.gate.findings(f"warnings: see {url}"), [])
+        for path in ("//server/share/x", "file:///home/user/x", "/home/user/x",
+                     "/Users/user/x", "/workspace/x", "C:\\Users\\user", "\\\\server\\share"):
+            with self.subTest(path=path):
+                self.assertBlocked(f"checks: {path}", "path")
+
+    def test_non_ascii_rejected_in_every_field(self) -> None:
+        for text in ("warnings: caf\u00e9", "checks: done \u2713", "warnings: a\u00a0b",
+                     "warnings: \u201cquoted\u201d"):
+            with self.subTest(text=text):
+                self.assertBlocked(text, "non-ascii")
+        self.assertEqual(self.gate.findings("warnings: plain ascii - ok"), [])
+
     def test_scanner_load_failure_fails_closed(self) -> None:
         def broken() -> Any:
             raise ImportError("no scanner")
@@ -135,6 +179,7 @@ class PostHarness:
         self.calls: list[list[str]] = []
         self.comments = comments or []
         self.statuses = statuses or []
+        self.pages: list[list[dict[str, Any]]] | None = None
 
     def runner(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
@@ -143,7 +188,14 @@ class PostHarness:
             return fake_proc(argv, stdout=json.dumps({"head": {"sha": SHA_A}}))
         if f"issues/50/comments" in joined and "-X POST" in joined:
             return fake_proc(argv, stdout=json.dumps({"id": 9001, "html_url": COMMENT_URL}))
+        if "issues/comments/" in joined and "-X PATCH" in joined:
+            cid = argv[argv.index("-X") + 2].rsplit("/", 1)[-1]
+            return fake_proc(argv, stdout=json.dumps(
+                {"id": int(cid), "html_url": f"https://github.com/si4ai/example/pull/50#issuecomment-{cid}"}
+            ))
         if f"issues/50/comments" in joined:
+            if self.pages is not None:
+                return fake_proc(argv, stdout="\n".join(json.dumps(page) for page in self.pages))
             return fake_proc(argv, stdout=json.dumps(self.comments))
         if f"commits/{SHA_A}/statuses" in joined:
             return fake_proc(argv, stdout=json.dumps(self.statuses))
@@ -185,6 +237,57 @@ class TestValidatorPostComment(unittest.TestCase):
         self.assertEqual(h.posts("issues/50/comments"), [])
         self.assertFalse(res["comment_posted_new"])
         self.assertIn(f"target_url={COMMENT_URL}", h.posts(f"statuses/{SHA_A}")[0])
+
+    def test_comment_listing_is_paginated_and_finds_match_on_later_page(self) -> None:
+        h = PostHarness()
+        h.pages = [
+            [{"id": 1, "body": clean_body(SHA_B), "html_url": "https://example.invalid/old", "user": BOT}],
+            [{"id": 9001, "body": clean_body(SHA_A), "html_url": COMMENT_URL, "user": BOT}],
+        ]
+        res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
+        listing = next(c for c in h.calls if "issues/50/comments?" in " ".join(c))
+        self.assertIn("--paginate", listing)
+        self.assertEqual(h.posts("issues/50/comments"), [])
+        self.assertFalse(res["comment_posted_new"])
+        self.assertIn(f"target_url={COMMENT_URL}", h.posts(f"statuses/{SHA_A}")[0])
+
+    def test_same_sha_comment_with_other_verdict_is_updated_in_place(self) -> None:
+        stale_url = "https://github.com/si4ai/example/pull/50#issuecomment-8001"
+        h = PostHarness(comments=[
+            {"id": 8001, "body": clean_body(SHA_A, verdict="PASS WITH WARNINGS"),
+             "html_url": stale_url, "user": BOT},
+        ])
+        res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
+        patches = [c for c in h.calls if "-X PATCH" in " ".join(c)]
+        self.assertEqual(len(patches), 1)
+        self.assertIn("issues/comments/8001", " ".join(patches[0]))
+        self.assertIn(f"body={clean_body()}", patches[0])
+        self.assertEqual(h.posts("issues/50/comments"), [])
+        self.assertTrue(res["comment_updated"])
+        self.assertEqual(res["comment_body"], clean_body())
+        self.assertIn(f"target_url={stale_url}", h.posts(f"statuses/{SHA_A}")[0])
+
+    def test_same_sha_comment_with_other_text_is_updated_in_place(self) -> None:
+        other = vc.VerdictComment("PASS", SHA_A, "ci_gate green", "11 passed", "none", "clean").render()
+        h = PostHarness(comments=[{"id": 8002, "body": other, "html_url": COMMENT_URL, "user": BOT}])
+        res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
+        self.assertEqual(len([c for c in h.calls if "-X PATCH" in " ".join(c)]), 1)
+        self.assertEqual(res["comment_body"], clean_body())
+
+    def test_identical_same_sha_comment_is_reused_without_patch(self) -> None:
+        h = PostHarness(comments=[{"id": 9001, "body": clean_body(SHA_A), "html_url": COMMENT_URL, "user": BOT}])
+        res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
+        self.assertEqual([c for c in h.calls if "-X PATCH" in " ".join(c)], [])
+        self.assertFalse(res["comment_updated"])
+
+    def test_dry_run_does_not_patch_stale_same_sha_comment(self) -> None:
+        h = PostHarness(comments=[
+            {"id": 8001, "body": clean_body(SHA_A, verdict="PASS WITH WARNINGS"),
+             "html_url": COMMENT_URL, "user": BOT},
+        ])
+        res = vpost.run_post(post_args([*COMMENT_ARGS, "--dry-run"]), runner=h.runner)
+        self.assertEqual([c for c in h.calls if "-X PATCH" in " ".join(c) or "-X POST" in " ".join(c)], [])
+        self.assertEqual(res["comment_body"], clean_body())
 
     def test_lookalike_user_comment_is_not_reused(self) -> None:
         h = PostHarness(comments=[
@@ -287,12 +390,39 @@ class TestReleaseCloseCards(unittest.TestCase):
         with self.assertRaises(wc.WorkflowError):
             rs.cmd_close_cards(close_args(["--card", "99"]), runner=h.runner)
 
-    def test_dry_run_makes_no_calls(self) -> None:
+    def test_dry_run_reads_cards_but_writes_nothing(self) -> None:
         h = MillHarness({"11": "shipped"})
         res = rs.cmd_close_cards(close_args(["--card", "11", "--remeasure-card", "12", "--dry-run"]), runner=h.runner)
-        self.assertEqual(h.calls, [])
+        self.assertTrue(h.calls)
+        self.assertTrue(all("todo" in c for c in h.calls))
+        self.assertEqual(h.done_calls(), [])
         self.assertEqual(res["closed"], ["11"])
         self.assertIn("left_for_gardener=12", rs.format_compact(res))
+
+    def test_dry_run_checks_status_like_live_run(self) -> None:
+        statuses = {"11": "claimed", "12": "done", "13": "shipped", "14": "shipped"}
+        dry = MillHarness(dict(statuses))
+        res = rs.cmd_close_cards(close_args([
+            "--card", "11", "--card", "12", "--card", "13", "--card", "14",
+            "--remeasure-card", "14", "--dry-run",
+        ]), runner=dry.runner)
+        self.assertEqual(res["closed"], ["13"])
+        self.assertEqual(res["skipped"], {"11": "status claimed, not shipped", "12": "already done"})
+        self.assertEqual(res["left_for_gardener"], ["14"])
+        self.assertEqual(dry.done_calls(), [])
+        self.assertIn("closed=13 ", rs.format_compact(res) + " ")
+        live = MillHarness(dict(statuses))
+        live_res = rs.cmd_close_cards(close_args([
+            "--card", "11", "--card", "12", "--card", "13", "--card", "14", "--remeasure-card", "14",
+        ]), runner=live.runner)
+        self.assertEqual(live_res["closed"], res["closed"])
+        self.assertEqual(live_res["skipped"], res["skipped"])
+        self.assertEqual(live.done_calls(), ["13"])
+
+    def test_dry_run_missing_card_stops(self) -> None:
+        h = MillHarness({})
+        with self.assertRaises(wc.WorkflowError):
+            rs.cmd_close_cards(close_args(["--card", "99", "--dry-run"]), runner=h.runner)
 
     def test_bad_or_missing_ids_refused(self) -> None:
         h = MillHarness({})

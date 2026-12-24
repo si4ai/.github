@@ -5,7 +5,9 @@ With --verdict-comment and --pr, first post the fixed-schema, public-safe
 verdict evidence comment on the PR (tools/verdict_comment.py), after the
 pre-post hygiene gate passes, and use the comment html_url as target_url
 on the validator commit status for that head sha. One comment is posted
-per reviewed head sha: a rerun on the same sha reuses the existing one.
+per reviewed head sha: a rerun on the same sha reuses the existing one
+when its body is identical, and otherwise updates that comment in place
+so the linked comment matches the current verdict and text.
 
 Re-verifies that the target PR/branch head SHA has not moved and that no
 existing commit status for --context exists on --sha before mutating.
@@ -116,10 +118,17 @@ def ensure_verdict_comment(
     (gate or vc.PublicCommentGate()).check(body)
 
     listing = f"repos/{args.repo}/issues/{args.pr}/comments?per_page=100"
-    existing = vc.find_existing_comment(
+    same_sha = vc.find_verdict_comments_for_sha(
         wc.gh_api_json(listing, runner=runner, paginate=True) or [],
         sha=args.sha,
         login=args.validator_login or None,
+    )
+    # Only reuse a comment whose body is exactly this verdict body, so the
+    # linked comment always matches the current verdict and text. Otherwise
+    # refresh the newest comment for this sha in place (one comment per sha).
+    existing = next(
+        (c for c in reversed(same_sha) if vc.same_comment_body(str(c.get("body") or ""), body)),
+        None,
     )
     if existing is not None:
         return {
@@ -127,9 +136,39 @@ def ensure_verdict_comment(
             "html_url": existing.get("html_url"),
             "comment_id": existing.get("id"),
             "posted_new": False,
+            "updated": False,
+        }
+    if same_sha:
+        stale = same_sha[-1]
+        if args.dry_run:
+            return {
+                "body": body,
+                "html_url": stale.get("html_url"),
+                "comment_id": stale.get("id"),
+                "posted_new": False,
+                "updated": False,
+            }
+        patched = wc.gh_api_json(
+            f"repos/{args.repo}/issues/comments/{stale.get('id')}",
+            method="PATCH",
+            fields={"body": body},
+            runner=runner,
+        )
+        html_url = (patched.get("html_url") if isinstance(patched, dict) else None) or stale.get("html_url")
+        if not html_url:
+            raise wc.WorkflowError("updated verdict comment has no html_url; status not posted")
+        return {
+            "body": body,
+            "html_url": html_url,
+            "comment_id": stale.get("id"),
+            "posted_new": False,
+            "updated": True,
         }
     if args.dry_run:
-        return {"body": body, "html_url": None, "comment_id": "DRY_RUN", "posted_new": False}
+        return {
+            "body": body, "html_url": None, "comment_id": "DRY_RUN",
+            "posted_new": False, "updated": False,
+        }
     posted = wc.gh_api_json(
         f"repos/{args.repo}/issues/{args.pr}/comments",
         method="POST",
@@ -144,6 +183,7 @@ def ensure_verdict_comment(
         "html_url": html_url,
         "comment_id": posted.get("id"),
         "posted_new": True,
+        "updated": False,
     }
 
 
@@ -292,6 +332,7 @@ def run_post(
         "comment_url": (comment or {}).get("html_url"),
         "comment_id": (comment or {}).get("comment_id"),
         "comment_posted_new": (comment or {}).get("posted_new", False),
+        "comment_updated": (comment or {}).get("updated", False),
         "inflight_line": inflight_line,
         "mail_sent": mail_sent,
         "mail_command": mail_argv,

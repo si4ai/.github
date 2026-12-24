@@ -177,6 +177,59 @@ class RepoHygieneScanner:
             out.append("personal name token")
         return out
 
+    def case_variant_names(self, text: str) -> list[str]:
+        """Find lowercase or all-caps words that are not ordinary words.
+
+        The Title Case name rule cannot see a personal name written in
+        lower case or all caps. A lowercase or all-caps word of 3 to 21
+        letters is reported when its lower-case form is not an allowed
+        word, role, ordinary vocabulary word, simple inflection of one,
+        or known technical word. Recall-biased like the rest of the gate:
+        an unknown ordinary word only blocks the comment until reworded.
+        """
+        known = self._allow | self._vocab | CASE_VARIANT_TECH_WORDS
+        hits: list[str] = []
+        for m in _CASE_VARIANT_WORD_RE.finditer(text):
+            word = m.group(0)
+            if not (word.islower() or word.isupper()):
+                continue
+            folded = word.casefold()
+            if folded in known or _is_inflection_of_known(folded, known):
+                continue
+            if word not in hits:
+                hits.append(word)
+        return hits
+
+
+_CASE_VARIANT_WORD_RE = re.compile(r"(?<![\w'-])[A-Za-z]{3,21}(?![\w'-])")
+
+# Known technical words and abbreviations common in verdict summaries that the
+# ordinary-word lists do not carry. Never a personal name.
+CASE_VARIANT_TECH_WORDS = frozenset({
+    "aka", "ansi", "approx", "bom", "calc", "codecov", "cov", "cpu", "crlf",
+    "dns", "eol", "etc", "fixme", "fmt", "func", "funcs", "impl", "incl",
+    "iso", "kwarg", "kwargs", "lint", "misc", "mypy", "nbsp", "num", "pid",
+    "prod", "pty", "regex", "rpc", "ruff", "sdk", "ssh", "ssl", "stdin",
+    "tcp", "tls", "tty", "uid", "unicode", "util", "utils", "uuid", "wip", "www",
+})
+
+
+def _is_inflection_of_known(word: str, known: set[str] | frozenset[str]) -> bool:
+    """True when a simple plural or verb form of word is an ordinary word."""
+    bases: set[str] = set()
+    for suffix, endings in (
+        ("s", ("",)), ("es", ("",)), ("ed", ("", "e")), ("d", ("",)),
+        ("ing", ("", "e")), ("ly", ("",)), ("er", ("", "e")), ("est", ("", "e")),
+    ):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 2:
+            stem = word[: -len(suffix)]
+            bases.update(stem + end for end in endings)
+            if len(stem) >= 2 and stem[-1] == stem[-2]:
+                bases.add(stem[:-1])
+    if word.endswith("ies") and len(word) > 4:
+        bases.add(word[:-3] + "y")
+    return any(base in known for base in bases)
+
 
 class ScannerRule:
     """Report check_hygiene finding kinds (names, emails, IPs, paths, secrets)."""
@@ -195,17 +248,23 @@ class ScannerRule:
                 raise CommentRejected(
                     f"public-safe gate cannot load the hygiene scanner: {exc}"
                 ) from exc
-        return [
+        found = [
             f"secret: {kind}" if kind.startswith("credential shape") else kind
             for kind in self._scanner.kinds(text)
         ]
+        variants = getattr(self._scanner, "case_variant_names", None)
+        if variants is not None:
+            found.extend(f"personal name token (case variant): {w}" for w in variants(text))
+        return found
 
 
 LOCAL_PATH_PATTERNS = (
     re.compile(r"(?<![\w.~-])/(?:workspace|home|Users|root|tmp|private|mnt|media|opt|srv)(?:/|\b)"),
     re.compile(r"(?<![\w])~[/\\]"),
     re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]"),
-    re.compile(r"(?:\\\\|//)[A-Za-z0-9._-]+[\\/]"),
+    re.compile(r"\\\\[A-Za-z0-9._-]+[\\/]"),
+    # //host/ is a UNC-style path unless it is the // of an http:// or https:// URL.
+    re.compile(r"(?<!http:)(?<!https:)(?<!HTTP:)(?<!HTTPS:)//[A-Za-z0-9._-]+[\\/]"),
     re.compile(r"\$HOME\b|%USERPROFILE%", re.IGNORECASE),
 )
 
@@ -290,6 +349,13 @@ class PublicCommentGate:
             )
 
 
+def _is_validator_bot(comment: dict[str, Any], login: str | None) -> bool:
+    user = comment.get("user") or {}
+    if not login:
+        return True
+    return str(user.get("login") or "") == login and str(user.get("type") or "") == "Bot"
+
+
 def find_existing_comment(
     comments: Iterable[dict[str, Any]],
     *,
@@ -302,8 +368,43 @@ def find_existing_comment(
         fields = parse_comment(str(c.get("body") or ""))
         if not fields or fields["head_sha"].lower() != sha.lower():
             continue
-        user = c.get("user") or {}
-        if login and (str(user.get("login") or "") != login or str(user.get("type") or "") != "Bot"):
+        if not _is_validator_bot(c, login):
             continue
         found = c
     return found
+
+
+def find_verdict_comments_for_sha(
+    comments: Iterable[dict[str, Any]],
+    *,
+    sha: str,
+    login: str | None,
+) -> list[dict[str, Any]]:
+    """Every validator-bot verdict comment for this exact head sha, oldest first.
+
+    A verdict comment carries the sha on its head_sha line. A bot comment
+    that quotes "head_sha: <sha>" but no longer fits the schema (edited by
+    hand) still counts, so it is refreshed rather than left stale beside a
+    new comment.
+    """
+    marker = re.compile(
+        r"^head_sha:\s*" + re.escape(sha.lower()) + r"\s*$", re.IGNORECASE | re.MULTILINE
+    )
+    found: list[dict[str, Any]] = []
+    for c in comments:
+        body = str(c.get("body") or "")
+        fields = parse_comment(body)
+        if fields:
+            if fields["head_sha"].lower() != sha.lower():
+                continue
+        elif not marker.search(body):
+            continue
+        if not _is_validator_bot(c, login):
+            continue
+        found.append(c)
+    return found
+
+
+def same_comment_body(existing: str, body: str) -> bool:
+    """True when an existing comment already carries exactly this verdict body."""
+    return existing.strip() == body.strip()
