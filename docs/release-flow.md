@@ -326,11 +326,10 @@ Every gardener remeasure, before a fold or after a ship, measures the
 same four parts and reports each one against the prior PyPI release as
 the baseline. The report goes in the remeasure comment above.
 
-1. **Correctness and regression.** Run every new or changed CLI flow end
-   to end on the installed release (for the-mill 0.9.2: `tw --cap-bytes`,
-   `MILL_TW_CAP_BYTES`, `--full` and the local run metadata). Then run
-   the unchanged core commands and confirm they behave as on the prior
-   PyPI release.
+1. **Correctness and regression.** Run every new or changed CLI flow
+   named on the release's cards end to end on the installed release.
+   Then run the unchanged core commands and confirm they behave as on
+   the prior PyPI release.
 2. **Token efficiency.** `tw` cap compression
    (`shown_bytes / out_bytes`), the count of no-op wakes (FYI hold
    events and replayed letters already handled), and the payload bytes
@@ -340,8 +339,9 @@ the baseline. The report goes in the remeasure comment above.
    jobs with the selected-test ratio (`path=selected` against
    `path=full-suite`). Name the resource that is the bottleneck when
    one is pegged.
-4. **Docs and skill parity.** The `mill-desk` skill and each command's
-   `--help` match the shipped flags, with no stale steps.
+4. **Docs and skill parity.** Each shipped skill (`mill-desk` for
+   the-mill) and each command's `--help` match the shipped flags, with no
+   stale steps.
 
 A part that does not apply to the release is reported as not
 applicable, with the reason, rather than left out. A regression in any
