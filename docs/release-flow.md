@@ -294,6 +294,33 @@ shape. Only the test jobs differ, listed in each repo's `ci/gate.toml`.
 - **Per repo.** Test lists stay in each repo. Only the-mill has the SQL
   and no-SQL suites; RCO keeps its own validator checks as fold jobs.
 
+## hybrid-classifier
+
+hybrid-classifier uses the same release branch flow as
+repo-context-optimizer. Its first release is `0.1.0`.
+
+- **Rulesets.** `main`, `release` (`release/**`, repository admin may
+  bypass) and `release tags` (`v*`), copied from the live
+  repo-context-optimizer rulesets. `main` requires a pull request,
+  `ci_gate` and the merge queue. The validator Pass on a merge into
+  `main` is still required by the release desk before the fold.
+- **CI.** One `ci.yml` with the pytest matrix (3.10 to 3.13), `package`
+  (sdist and wheel, `twine check`, CLI smoke) and `hygiene`, joined by
+  `ci_gate`. It has no `ci/gate.toml`, pack jobs or Windows job yet.
+  `ci.yml` gained `workflow_call` so `release.yml` can run it at a tag.
+- **Release.** `release.yml` publishes to PyPI by trusted publishing
+  through the `pypi` environment, after the shared release pass gate.
+  `release_queue.yml` creates and removes the per-branch merge-queue
+  ruleset, pinned to the same `si4ai/.github` sha as the other repos.
+- **Ruleset sync.** Managed by the shared sync with an empty override
+  (`tools/rulesets/overrides/hybrid-classifier.json`). The templates
+  differ from the live repo-context-optimizer rulesets today: the
+  `main` template also requires the `validator` status, and the
+  `release` template sets `do_not_enforce_on_create: true`. A sync
+  dry run plans those two changes for both repos, so do not apply the
+  sync to hybrid-classifier until that drift is settled.
+- **No pre-release.** Like repo-context-optimizer, no rc step.
+
 ## Gardener PR remeasure comment
 
 On release, fold and bump PRs, gardener posts a remeasure comment as
