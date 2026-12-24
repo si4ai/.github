@@ -289,6 +289,7 @@ importing
 index
 insights
 install
+inline
 into
 invents
 invoke
@@ -375,6 +376,7 @@ move
 must
 name
 names
+namespace
 need
 needs
 neither
@@ -604,6 +606,7 @@ strength
 strict
 string
 stub
+subcommands
 such
 summary
 sunday

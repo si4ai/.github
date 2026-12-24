@@ -912,7 +912,8 @@ def cmd_close_cards(
     Cards named with --remeasure-card are never closed here. Every other
     --card is read first and closed only while it is `shipped`; a card
     already `done` is skipped, and any other status is reported as not
-    closed. Nothing is written on --dry-run.
+    closed. --dry-run reads card status the same way and lists only the
+    shipped cards as closed. Nothing is written on --dry-run.
     """
     office = args.office or os.environ.get("MILL_OFFICE")
     cards = _card_ids(list(args.card or []), "--card")
@@ -930,11 +931,8 @@ def cmd_close_cards(
     for cid in cards:
         if cid in remeasure:
             continue
-        if args.dry_run:
-            cmd = _mill_prefix(args, office) + ["pass", args.roster, cid, "--done"]
-            commands.append(cmd)
-            closed.append(cid)
-            continue
+        # --dry-run reads each card like a live run, so closed lists only
+        # cards that are shipped now; it just skips the closing write.
         card = _read_card(args, office, cid, runner)
         status = str(card.get("status") or "")
         if status == "done":
@@ -947,7 +945,8 @@ def cmd_close_cards(
         if args.evidence:
             cmd.extend(["--evidence", args.evidence])
         commands.append(cmd)
-        runner(cmd, check=True)
+        if not args.dry_run:
+            runner(cmd, check=True)
         closed.append(cid)
 
     return {
