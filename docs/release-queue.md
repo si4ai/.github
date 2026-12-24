@@ -103,3 +103,48 @@ gh api repos/OWNER/REPO/rulesets --method POST --input ruleset.json
 with `ruleset.json` the template plus a `name` of `merge queue release/X` and
 `conditions.ref_name.include` of `["refs/heads/release/X"]`. To remove one:
 `gh api repos/OWNER/REPO/rulesets/ID --method DELETE`.
+
+## Capped auto-re-arm after a merge-queue eviction
+
+A pull request armed for auto-merge can be dropped from the merge queue
+and then sit idle with green CI until a desk notices. `tools/queue_rearm.py`
+looks at a repo's open pull requests and arms auto-merge again only when
+the eviction was transient and not about the code, at most twice per
+pull request and head sha.
+
+```
+python3 tools/queue_rearm.py --repo OWNER/REPO [--pr N] [--max 2] [--apply]
+```
+
+The default is a dry run that prints the plan as JSON. `--apply` arms
+and comments. It never merges, force-pushes or edits a branch. No
+workflow runs it yet; a desk runs it from a clone, and a scheduled
+caller can be added once the dry-run output has been watched for a
+while.
+
+The choice is precision-biased. A missed re-arm costs idle time that a
+desk can still fix by hand. A wrong re-arm puts a broken or deliberately
+held pull request back in the queue, where it can fail the batch ahead
+of it. So it re-arms only on positive evidence, and every other case is
+skipped with its reason printed for the owning desk:
+
+- The base branch is `release/X.Y.Z`. Never `main`, which needs the
+  validator Pass and the release desk.
+- The pull request is open, not a draft, not queued, not already armed,
+  not held by `queue_batch.py` (`queue-hold`), and not opted out
+  (`no-auto-merge`).
+- It merges cleanly (`CLEAN`, or `UNSTABLE` from a non-required check).
+- The last queue event is a removal by the merge queue with reason
+  `checks_timed_out`. `failed_checks`, `merge_conflict`,
+  `invalid_merge_commit`, `manual` and any unknown reason stop.
+- The head sha has not moved since the removal, and `ci_gate` is
+  success on the current head sha.
+- No open fold pull request from that `release/X.Y.Z` into `main`.
+- Fewer than `--max` earlier re-arms on this head sha (default and
+  ceiling 2).
+
+Each re-arm posts a marker comment naming the count and the head sha, so
+the count holds across runs and a new head sha starts a new count. At
+the cap the tool comments once to hand the pull request to its owning
+desk, and does not comment again for that head sha.
+

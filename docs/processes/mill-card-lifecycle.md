@@ -18,6 +18,9 @@ page does not change it.
 - `retire`: a superseded, proven not-a-bug, or stale card is retired
   immediately.
 
+New cards from outside issues arrive through the
+[intake process](intake.md).
+
 ## Home
 
 `si4ai/.github` is the home for our team habits for now. In the long
