@@ -16,6 +16,8 @@
 paths = [
   "tests/**",
   "tools/**",
+  "src/**",
+  "pyproject.toml",
   "ci/**",
   ".github/**",
   "templates/**",
