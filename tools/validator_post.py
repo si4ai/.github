@@ -6,8 +6,13 @@ verdict evidence comment on the PR (tools/verdict_comment.py), after the
 pre-post hygiene gate passes, and use the comment html_url as target_url
 on the validator commit status for that head sha. One comment is posted
 per reviewed head sha: a rerun on the same sha reuses the existing one
-when its body is identical, and otherwise updates that comment in place
-so the linked comment matches the current verdict and text.
+when its body is identical, and otherwise stops, because at most one
+verdict is posted per exact head sha (card 1654).
+
+Before anything else, the self-validation guard (tools/validate_guard.py)
+refuses when the acting role or app authored the PR, its latest commit,
+or its brief. Before any post, the public-safe gate also checks the
+status description and the verdict text bound for mill mail.
 
 Re-verifies that the target PR/branch head SHA has not moved and that no
 existing commit status for --context exists on --sha before mutating.
@@ -25,6 +30,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+import validate_guard as vg
 import verdict_comment as vc
 import workflow_common as wc
 
@@ -123,9 +129,8 @@ def ensure_verdict_comment(
         sha=args.sha,
         login=args.validator_login or None,
     )
-    # Only reuse a comment whose body is exactly this verdict body, so the
-    # linked comment always matches the current verdict and text. Otherwise
-    # refresh the newest comment for this sha in place (one comment per sha).
+    # At most one verdict per exact head sha: reuse an identical comment,
+    # and refuse to post or rewrite when a different one is already there.
     existing = next(
         (c for c in reversed(same_sha) if vc.same_comment_body(str(c.get("body") or ""), body)),
         None,
@@ -140,30 +145,13 @@ def ensure_verdict_comment(
         }
     if same_sha:
         stale = same_sha[-1]
-        if args.dry_run:
-            return {
-                "body": body,
-                "html_url": stale.get("html_url"),
-                "comment_id": stale.get("id"),
-                "posted_new": False,
-                "updated": False,
-            }
-        patched = wc.gh_api_json(
-            f"repos/{args.repo}/issues/comments/{stale.get('id')}",
-            method="PATCH",
-            fields={"body": body},
-            runner=runner,
+        raise wc.WorkflowError(
+            f"a different verdict comment (id={stale.get('id')}) is already posted on "
+            f"PR #{args.pr} for head_sha {args.sha}; at most one verdict is posted per "
+            "exact head_sha, so nothing was posted or changed. Review the new head "
+            "after the next push instead.",
+            exit_code=2,
         )
-        html_url = (patched.get("html_url") if isinstance(patched, dict) else None) or stale.get("html_url")
-        if not html_url:
-            raise wc.WorkflowError("updated verdict comment has no html_url; status not posted")
-        return {
-            "body": body,
-            "html_url": html_url,
-            "comment_id": stale.get("id"),
-            "posted_new": False,
-            "updated": True,
-        }
     if args.dry_run:
         return {
             "body": body, "html_url": None, "comment_id": "DRY_RUN",
@@ -187,6 +175,27 @@ def ensure_verdict_comment(
     }
 
 
+def check_public_safe(args: argparse.Namespace, *, gate: vc.PublicCommentGate | None = None) -> None:
+    """Refuse to post when the status description or mail verdict text is not public-safe."""
+    checker = gate or vc.PublicCommentGate()
+    texts = [("--description", args.description)]
+    if args.note:
+        texts.append(("--note", args.note))
+    if args.body_file:
+        path = Path(args.body_file)
+        if not path.is_file():
+            raise wc.WorkflowError(f"verdict/body file not found: {args.body_file}")
+        texts.append(("--body-file", path.read_text(encoding="utf-8", errors="replace")))
+    for label, text in texts:
+        found = checker.findings(text)
+        if found:
+            raise vc.CommentRejected(
+                f"{label} blocked by the public-safe pre-post gate: "
+                + "; ".join(str(f) for f in found)
+                + ". Nothing was posted; reword it with roles, repo paths, and no secrets."
+            )
+
+
 def run_post(
     args: argparse.Namespace,
     *,
@@ -196,6 +205,9 @@ def run_post(
         raise wc.WorkflowError(f"--sha must be a 40-char hex SHA, got: {args.sha}")
     if not args.description or len(args.description) > 140:
         raise wc.WorkflowError("--description must be 1..140 characters")
+
+    self_check = vg.check_not_self(args.repo, pr=args.pr, sha=args.sha, runner=runner)
+    check_public_safe(args)
 
     ref_label = verify_head_unchanged(
         args.repo,
@@ -218,8 +230,19 @@ def run_post(
         creator_type=VALIDATOR_TYPE if args.validator_login else None,
     )
     previous = wc.latest_status(existing)
-    # A newer verdict (or a body-only re-check) on the same SHA is allowed: commit
-    # statuses are append-only and the newest one decides.
+    # At most one verdict per exact head sha (card 1654): a rerun with the same
+    # verdict reuses the posted status; a different verdict is refused.
+    if previous is not None and (
+        str(previous.get("state")) != args.state
+        or str(previous.get("description") or "") != args.description
+    ):
+        raise wc.WorkflowError(
+            f"a different {args.context} verdict is already posted on {args.sha}: "
+            f"state={previous.get('state')} id={previous.get('id')} "
+            f"desc={previous.get('description')!r}; at most one verdict is posted per "
+            "exact head_sha, so nothing was posted. Review the new head after the next push.",
+            exit_code=2,
+        )
 
     fields = {
         "state": args.state,
@@ -239,16 +262,7 @@ def run_post(
     posted_new = True
     if args.dry_run:
         status_id: Any = "DRY_RUN"
-    elif (
-        previous is not None
-        and str(previous.get("state")) == args.state
-        and str(previous.get("description") or "") == args.description
-        and (
-            "target_url" not in fields
-            or str(previous.get("target_url") or "") == fields["target_url"]
-        )
-        and not args.repost_same
-    ):
+    elif previous is not None:
         # Same verdict already posted: keep it, still update inflight and send mail.
         status_id = previous.get("id")
         posted_new = False
@@ -323,6 +337,7 @@ def run_post(
         "status_id": status_id,
         "posted_new": posted_new,
         "previous_status_id": (previous or {}).get("id"),
+        "acting_role": self_check["acting_role"],
         "to_desks": to_desks,
         "copy_desks": copy_desks,
         "status_endpoint": endpoint,
@@ -378,7 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--repost-same",
         action="store_true",
-        help="Post again even if the newest Validator status has this state and description",
+        help="kept so old calls still parse; ignored, since at most one verdict is posted per head_sha",
     )
     p.add_argument("--inflight", help="Path to validator inflight log file")
     p.add_argument(
