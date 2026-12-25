@@ -217,5 +217,102 @@ class RateLimitFixtures(unittest.TestCase):
         self.assertIn("resets at", str(cm.exception))
 
 
+# the-mill fold #774 (merge_group run 51707965334): commit 51259faf ends in
+# "(#1620)", a mill card number that is not a pull request on the repo, so
+# GET /pulls/1620 answers 404.
+CARD_NUMBER_SUBJECTS = [
+    "refactor: split wave 1 large modules into packages (#1620)",
+    "Merge pull request #774 from si4ai/release/0.9.3",
+]
+
+
+def http_error(code: int):
+    import io
+    import urllib.error
+    return urllib.error.HTTPError("https://api.github.com/x", code, "err", {}, io.BytesIO(b"{}"))
+
+
+def card_number_fold(fold_statuses: list[dict], missing: dict[int, int] | None = None,
+                     subjects: list[str] | None = None, **kw) -> tuple[int, list[str]]:
+    """missing maps a pulls number to the HTTP status its lookup raises."""
+    missing = {1620: 404} if missing is None else missing
+    event = {"merge_group": {"head_ref": f"refs/heads/gh-readonly-queue/main/pr-774-{QHEAD}",
+                             "base_ref": "refs/heads/main", "base_sha": BASE, "head_sha": QHEAD}}
+    inner = fake(fold_statuses, subjects=CARD_NUMBER_SUBJECTS if subjects is None else subjects,
+                 heads={774: HEAD, **kw.pop("heads", {})}, **kw)
+
+    def fetch(path: str):
+        m = re.fullmatch(rf"/repos/{re.escape(REPO)}/pulls/(\d+)", path)
+        if m and int(m.group(1)) in missing:
+            raise http_error(missing[int(m.group(1))])
+        return inner(path)
+    lines: list[str] = []
+    rc = cvp.run("merge_group", event, REPO, fetch, out=lines.append)
+    return rc, lines
+
+
+class CardNumberSubjectFixtures(unittest.TestCase):
+    def test_card_number_subject_404_is_skipped(self):
+        rc, lines = card_number_fold([status(APP, "success")])
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(l.startswith("OK: PR #774 ") for l in lines), lines)
+        self.assertTrue(any(l.startswith("REPORT: (#1620)") and "not a pull request" in l
+                            for l in lines), lines)
+        self.assertFalse(any(l.startswith("FAIL") for l in lines), lines)
+
+    def test_card_number_subject_does_not_excuse_the_fold_pr(self):
+        rc, lines = card_number_fold([])
+        self.assertEqual(rc, 1, lines)
+        self.assertIn("FAIL: PR #774 head aaaaaaaaaaaa: validator missing", lines)
+
+    def test_real_pr_into_main_beside_a_card_number_is_still_required(self):
+        # skipping the card number must not skip a real PR into main with no pass.
+        rc, lines = card_number_fold([status(APP, "success")], by_sha={CARD_A: []},
+                                     subjects=CARD_NUMBER_SUBJECTS + ["fix: a batched change (#780)"],
+                                     heads={780: CARD_A}, bases={780: "main"})
+        self.assertEqual(rc, 1, lines)
+        self.assertTrue(any(l.startswith("FAIL: PR #780 ") for l in lines), lines)
+        self.assertTrue(any(l.startswith("REPORT: (#1620)") for l in lines), lines)
+
+    def test_real_pr_into_main_beside_a_card_number_passes_with_its_own_pass(self):
+        rc, lines = card_number_fold([status(APP, "success")],
+                                     by_sha={CARD_A: [status(APP, "success", sha=CARD_A)]},
+                                     subjects=CARD_NUMBER_SUBJECTS + ["fix: a batched change (#780)"],
+                                     heads={780: CARD_A}, bases={780: "main"})
+        self.assertEqual(rc, 0, lines)
+        self.assertTrue(any(l.startswith("OK: PR #780 ") for l in lines), lines)
+
+    def test_subject_lookup_network_error_still_fails_loudly(self):
+        import urllib.error
+        event = {"merge_group": {"head_ref": f"refs/heads/gh-readonly-queue/main/pr-774-{QHEAD}",
+                                 "base_ref": "refs/heads/main", "base_sha": BASE, "head_sha": QHEAD}}
+        inner = fake([status(APP, "success")], subjects=CARD_NUMBER_SUBJECTS, heads={774: HEAD})
+
+        def fetch(path: str):
+            if path.endswith("/pulls/1620"):
+                raise urllib.error.URLError("network down")
+            return inner(path)
+        with self.assertRaises(urllib.error.URLError):
+            cvp.run("merge_group", event, REPO, fetch, out=lambda _l: None)
+
+    def test_subject_lookup_server_error_still_fails_loudly(self):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            card_number_fold([status(APP, "success")], missing={1620: 500})
+        self.assertEqual(cm.exception.code, 500)
+
+    def test_subject_lookup_forbidden_still_fails_loudly(self):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            card_number_fold([status(APP, "success")], missing={1620: 403})
+        self.assertEqual(cm.exception.code, 403)
+
+    def test_queue_pr_404_still_fails_loudly(self):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            card_number_fold([status(APP, "success")], missing={774: 404})
+        self.assertEqual(cm.exception.code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()
