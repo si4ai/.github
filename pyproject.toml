@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "si4ai-tools"
+version = "0.1.0"
+description = "A thin si4ai CLI that runs the shared si4ai/.github tools from any directory"
+requires-python = ">=3.10"
+
+[project.scripts]
+si4ai = "si4ai_cli.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -213,3 +213,35 @@ Each has its own page under `docs/`:
 
 Test suites, readme ledger and claims, RCO pack checks and the-mill SQL
 tests stay in each repo.
+
+## si4ai CLI (card 1652)
+
+`si4ai` runs the shared release and validator scripts from any directory,
+with their sibling modules, so no script has to be copied alone.
+Install it editably from a checkout of this repo:
+
+```sh
+python -m pip install -e <si4ai/.github checkout>
+si4ai ship --help                 # tools/release_ship.py
+si4ai validate preflight --help   # tools/validator_preflight.py
+si4ai validate post --help        # tools/validator_post.py
+```
+
+v1 has exactly two verbs, `ship` and `validate` (`preflight` and `test` wait for v2).
+Each verb passes its arguments to the wrapped script unchanged.
+
+- Token: when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, `si4ai` mints
+  `GH_TOKEN` once with the desk token helper. The helper is
+  `GH_APP_TOKEN_SCRIPT` when set, else `mill-git/gh-app-token.sh` under
+  `XDG_CONFIG_HOME` (default `~/.config`). The desk role comes from
+  `SI4AI_GH_APP_ROLE`, else from a git `user.name` of the form
+  `si4ai-<role>[bot]`. A missing helper, role or token stops the command
+  with exit 2 and a message that names the fix. `--help` needs no token.
+- tw: outside tw, `si4ai` runs the script as `tw -- python <script> ...`,
+  so the tw output cap stays on. Inside a tw run (`MILL_TW_WATCH` set) it
+  runs the script directly, so tw is never wrapped twice. If tw is not on
+  PATH outside tw, the command stops with exit 2. `--help` does not use tw.
+- Receipt: after each verb, `si4ai` writes one line to stderr:
+  `tool=<ship|validate> version=<cli version> head_sha=<sha>`. `head_sha`
+  is HEAD of the git checkout in the working directory, else HEAD of the
+  si4ai/.github checkout, else `none`. The line holds nothing else.
