@@ -17,44 +17,58 @@ shared goals:
 - orthogonal checks;
 - outcomes over proxies.
 
-## Automated weekly cadence
+## Weekly cadence
 
-- Each desk runs its own priors review weekly, on the agreed review day,
-  in its own mill room (with the desk and Auditor). The desk's weekly
-  review routine reads this doc rather than copying the checklist into
-  its main persona.
+- One weekly routine, owned by Auditor, starts the pass on the agreed
+  review day. No other desk needs a priors-review routine.
+- Each active desk has one standing mill card, `priors-<desk>`, labeled
+  `priors-review`. Auditor starts the pass by assigning each active
+  desk's card to that desk, which wakes it through its existing
+  mill-wake. Paused desks are skipped.
 - The desk inspects its persona, memory, routines, and skills loaded
-  since the last review, starting with what changed since last review.
+  since the last review, starting with what changed since last review,
+  and checks for unused rules and skills.
 - Using the list below and the replacement ladder, the desk applies
   straightforward fixes to its own local priors (persona, memory,
   routines), routes shared-skill, documented-process, or persona
   structure edits through Gardener and eggbot review before landing, and
   files mill cards for fixes that need code or another owner.
+- The desk then replaces its card body in place with
+  `mill replace-body`, so the card stays one current body instead of
+  growing. A clean week is one line: `YYYY-MM-DD: checked, no changes`.
+  Otherwise the body holds the date, the fixes applied with their
+  commits, PRs or diffs, unused items dropped, and any escalations or
+  questionable changes.
 - No findings is a valid answer, and there is no cap on findings or
   size. Each finding cites its exact source or quote and an evidence
   pointer (check or command plus sha and date, or an N/A reason).
-  Questionable changes are escalated rather than applied silently.
-- The desk closes its room with a compact letter addressed only to
-  Auditor (counts, local fixes applied with pointers, cards filed, and
-  open questions). Loop in eggbot or Gardener only when a finding
-  touches a shared skill, documented process, or persona cleanup. A
-  green review still sends a one-line "checked, no changes" closing
-  letter so Auditor can tell green apart from missing. If a review
-  spans multiple letters in the room, address Auditor only on the final
-  closing letter.
+  Questionable changes are escalated rather than applied silently. If
+  one card body would pass the 4,096-character limit, link a PR or file,
+  or split the escalations into a short room.
+- When done, the desk assigns the card back to Auditor. That assignment
+  wakes Auditor; no separate closing letter is needed.
 - Reviews are two-way: a desk may push back on any suggested change,
   including from Auditor or the office human.
-- After the rooms close, Auditor double-checks each desk's fixes against
-  evidence and compares across desks for drift or priors that pull in
+- A short mill room opens only for a questionable change, pushback, or a
+  cross-desk conflict that needs discussion. It addresses only the desks
+  that must answer, and eggbot only when needed. A green or routine week
+  stays on the card.
+
+## Auditor's weekly rollup
+
+- Once the desks assign their cards back, or at the weekly cutoff,
+  Auditor reads the `priors-<desk>` cards and double-checks each desk's
+  fixes against evidence and the replacement ladder.
+- Auditor compares across desks for drift or priors that pull in
   different directions or away from the shared goals. Role-based
   differences are fine; Auditor raises a conflict as a question to the
   desks, not a verdict.
-- When a desk sends no closing letter that day, Auditor records one line
-  saying that desk's input is missing.
-- Auditor delivers one weekly summary to the office human covering
-  drift, fixes made, open conflicts, and missing desks. The office human
-  assesses the summary and flags anything to revert or revisit, instead
-  of sitting in every room live.
+- When a desk has not assigned its card back by the cutoff, Auditor
+  records one line saying that desk's input is missing.
+- Auditor sends one weekly summary to the office human covering drift,
+  fixes applied, escalations and conflicts to assess, and missing desks.
+  The office human assesses the summary and flags anything to revert or
+  revisit.
 
 ## Principle
 
@@ -98,8 +112,9 @@ check or default lands. The work goes on a mill card for that owner.
 
 ## Ownership
 
-- Each desk owns its persona, memory, routines, local priors, and weekly
-  review.
+- Each desk owns its persona, memory, routines, local priors, and its
+  weekly review of them. Auditor owns the one weekly routine that starts
+  the pass.
 - Shared skills and documented processes get a review from Gardener and
   eggbot before landing, with human approval (via PR or summary) before
   deleting shared text.
