@@ -18,6 +18,10 @@ import validator_post as vpost  # noqa: E402
 import validator_preflight as vpre  # noqa: E402
 import workflow_common as wc  # noqa: E402
 
+# These tests exercise the tools as the validator desk; the self-validation
+# guard (card 1654) needs a known acting role, and CI runners have no git identity.
+os.environ["SI4AI_GH_APP_ROLE"] = "validator"
+
 REPO = "si4ai/example"
 SHA_A = "a" * 40
 SHA_B = "b" * 40

@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,10 @@ import release_ship as rs  # noqa: E402
 import validator_post as vpost  # noqa: E402
 import validator_preflight as vpre  # noqa: E402
 import workflow_common as wc  # noqa: E402
+
+# These tests exercise the tools as the validator desk; the self-validation
+# guard (card 1654) needs a known acting role, and CI runners have no git identity.
+os.environ["SI4AI_GH_APP_ROLE"] = "validator"
 
 REPO = "si4ai/example"
 SHA_A = "a" * 40
@@ -210,6 +215,8 @@ class TestValidatorPost(unittest.TestCase):
                 return fake_proc(argv, stdout=json.dumps({"head": {"sha": SHA_A}}))
             if f"commits/{SHA_A}/statuses" in joined:
                 return fake_proc(argv, stdout="[]")
+            if joined.endswith(f"repos/{REPO}/commits/{SHA_A}"):
+                return fake_proc(argv, stdout="{}")  # self-validation guard read
             raise AssertionError(f"unexpected mutating call in dry-run: {argv}")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,7 +234,7 @@ class TestValidatorPost(unittest.TestCase):
             self.assertFalse(result["mail_sent"])
             self.assertFalse(inflight.exists())
             self.assertIn("status_id=DRY_RUN", result["mail_first_line"])
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 4)  # + PR and commit reads by the self-validation guard
 
     def test_live_posts_status_updates_inflight_and_mails(self) -> None:
         calls: list[list[str]] = []
@@ -261,7 +268,7 @@ class TestValidatorPost(unittest.TestCase):
             self.assertIn("62120484767", result["mail_first_line"])
             self.assertTrue(any(c[0] == "mill" for c in calls))
 
-    def test_refuses_head_move_and_allows_newer_verdict(self) -> None:
+    def test_refuses_head_move_and_refuses_newer_verdict_on_same_sha(self) -> None:
         def moved_runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
             return fake_proc(argv, stdout=json.dumps({"head": {"sha": SHA_B}}))
 
@@ -291,10 +298,12 @@ class TestValidatorPost(unittest.TestCase):
             "--repo", REPO, "--sha", SHA_A,
             "--state", "success", "--description", "Pass",
         ])
-        res = vpost.run_post(args2, runner=dup_runner)
-        self.assertEqual(res["status_id"], 12)
-        self.assertEqual(res["previous_status_id"], 11)
-        self.assertEqual(len(posts), 1)
+        # Card 1654: at most one verdict per exact head_sha.
+        with self.assertRaises(wc.WorkflowError) as ctx2:
+            vpost.run_post(args2, runner=dup_runner)
+        self.assertEqual(ctx2.exception.exit_code, 2)
+        self.assertIn("at most one verdict", str(ctx2.exception))
+        self.assertEqual(posts, [])
 
 class TestReleaseShip(unittest.TestCase):
     def test_preflight_summary(self) -> None:

@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+import validate_guard as vg
 import workflow_common as wc
 
 
@@ -194,6 +195,8 @@ def run_preflight(
     sha = target["sha"]
     base_ref = target["base_ref"]
 
+    self_check = vg.check_not_self(args.repo, pr=args.pr, sha=sha, runner=runner)
+
     statuses = wc.gh_api_json(
         f"repos/{args.repo}/commits/{sha}/statuses?per_page=100",
         runner=runner,
@@ -274,6 +277,7 @@ def run_preflight(
         "logs_dir": str(logs_dir),
         "inflight_open_fails": open_fails,
         "existing_validator_statuses": len(existing),
+        "acting_role": self_check["acting_role"],
         "ci": ci_summary,
         "commits": commits,
         "diffstat_summary": diff_summary,
