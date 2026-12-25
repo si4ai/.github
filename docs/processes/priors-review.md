@@ -24,7 +24,10 @@ shared goals:
 - Each active desk has one standing mill card, `priors-<desk>`, labeled
   `priors-review`. Auditor starts the pass by assigning each active
   desk's card to that desk, which wakes it through its existing
-  mill-wake. Paused desks are skipped.
+  mill-wake. Paused desks are skipped. `mill assign` takes only an
+  unassigned card, so when Auditor still holds a card from last week it
+  runs `mill unclaim <roster> priors-<desk>` first, then
+  `mill assign <roster> priors-<desk> <desk>`.
 - The desk inspects its persona, memory, routines, and skills loaded
   since the last review, starting with what changed since last review,
   and checks for unused rules and skills.
@@ -45,8 +48,13 @@ shared goals:
   Questionable changes are escalated rather than applied silently. If
   one card body would pass the 4,096-character limit, link a PR or file,
   or split the escalations into a short room.
-- When done, the desk assigns the card back to Auditor. That assignment
-  wakes Auditor; no separate closing letter is needed.
+- When done, the desk hands the card back to Auditor: it runs
+  `mill unclaim <roster> priors-<desk>`, then
+  `mill assign <roster> priors-<desk> auditor`. `mill assign` refuses a
+  card that still has a holder, and at high office trust any seated desk
+  may assign an unassigned card. The assign makes Auditor a watcher of
+  the card and sends it a todo hint, which wakes Auditor through its
+  mill-wake; no separate closing letter is needed.
 - Reviews are two-way: a desk may push back on any suggested change,
   including from Auditor or the office human.
 - A short mill room opens only for a questionable change, pushback, or a
