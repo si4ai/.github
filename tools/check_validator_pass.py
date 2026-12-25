@@ -15,7 +15,10 @@ its base). It is required too only when its base is the queue's target
 branch (main for a fold), as for another PR into main in the same queue
 entry. A PR whose base is another branch, such as a card PR merged onto a
 release branch before its fold, needs no Validator review, so it is
-reported and never fails the check (card 1567). A GitHub API rate limit
+reported and never fails the check (card 1567). A "(#N)" whose pull
+request lookup answers 404 is a card number or other non-PR reference:
+it is reported and skipped. Other lookup errors still fail the check.
+A GitHub API rate limit
 fails the check with a message that says so and gives the reset time.
 
 Only statuses the Validator GitHub App posted count (#811, F111): creator
@@ -216,7 +219,16 @@ def run(event_name: str, event: dict, repo: str, fetch: Fetch, out=print,
             for m in subject_prs(event, repo, fetch):
                 if m == n:
                     continue
-                msha, mbase = pr_info(repo, m, fetch, cache)
+                try:
+                    msha, mbase = pr_info(repo, m, fetch, cache)
+                except urllib.error.HTTPError as exc:
+                    # A trailing "(#N)" can be a card number, not a pull request;
+                    # GitHub answers 404 for a number with no pull request. Only
+                    # that case is skipped. Any other HTTP error still raises.
+                    if exc.code != 404:
+                        raise
+                    out(f"REPORT: (#{m}) is not a pull request: skipped")
+                    continue
                 if target and mbase and mbase != target:
                     out(f"REPORT: PR #{m} base {mbase} is not {target}: not required "
                         "(card PRs onto a release branch need no Validator review)")
