@@ -1,0 +1,319 @@
+"""Shared OS-specific pytest selector and runner for si4ai/.github/pytest_os.yml.
+
+two modes, both driven from the single shared script checked out by pytest_os.yml:
+
+  --select           fast Linux pre-check job. Calls `rco tests --os <os>`
+                     (intersected with BASE..HEAD on PR / merge_group / push,
+                     or at HEAD on manual dispatch / tag / force_full) for each
+                     enabled target (windows, macos, linux_arm64), writes
+                     run_<target>, mode_<target>, and tests_<target> to
+                     GITHUB_OUTPUT, and writes a markdown table to
+                     GITHUB_STEP_SUMMARY. An empty selection sets run_<target>
+                     to false so that OS runner never spins up. Any rco error
+                     fails closed (mode=all, run=true).
+
+  --run --os <os>    runs inside each OS runner job using the mode and selected
+                     test list from the select job, passing optional pytest
+                     args and setting PYTHONUTF8=0 on the pytest subprocess
+                     when requested (to surface cp1252 issues on Windows).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable
+
+ZERO_SHA = "0" * 40
+MAX_TESTS_JSON_BYTES = 65536
+
+TARGETS: tuple[tuple[str, str], ...] = (
+    ("windows", "windows"),
+    ("macos", "macos"),
+    ("linux_arm64", "linux"),
+)
+
+
+def parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def range_from_env(env: dict[str, str] | None = None) -> tuple[str | None, str | None]:
+    """Return (base, head) for diff-scoped selection, or (None, None) for HEAD."""
+    e = os.environ if env is None else env
+    if parse_bool(e.get("FORCE_FULL"), default=False):
+        return None, None
+    event = (e.get("EVENT_NAME") or "").strip()
+    if event in {"pull_request", "pull_request_target"}:
+        base, head = (e.get("PR_BASE") or "").strip(), (e.get("PR_HEAD") or "").strip()
+    elif event == "merge_group":
+        base, head = (e.get("MQ_BASE") or "").strip(), (e.get("MQ_HEAD") or "").strip()
+    elif event == "push":
+        base, head = (e.get("PUSH_BEFORE") or "").strip(), (e.get("PUSH_AFTER") or "").strip()
+    else:
+        return None, None
+    if not base or not head or base == ZERO_SHA or head == ZERO_SHA:
+        return None, None
+    return base, head
+
+
+def _is_pytest_target(entry: str) -> bool:
+    return entry.split("::", 1)[0].endswith(".py")
+
+
+def load_os_report(
+    os_name: str,
+    repo: Path,
+    *,
+    rco_python: str = sys.executable,
+    base: str | None = None,
+    head: str | None = None,
+) -> tuple[dict | None, str]:
+    """Run `rco tests --os OS` in repo. On error return (None, reason)."""
+    cmd = [rco_python, "-m", "rco", "tests", "--os", os_name, "--format", "json", "--repo", str(repo)]
+    if base and head:
+        cmd.extend([base, head])
+    proc = subprocess.run(cmd, cwd=repo, check=False, capture_output=True, text=True)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+        last = err.splitlines()[-1]
+        return None, f"rco tests --os {os_name} failed ({last}); running every test"
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return None, f"rco tests --os {os_name} wrote invalid json ({exc}); running every test"
+    if not isinstance(data, dict):
+        return None, f"rco tests --os {os_name} returned a non-object; running every test"
+    return data, ""
+
+
+def decide_os(report: dict, os_name: str) -> tuple[str, list[str], str]:
+    """Return (mode, tests, reason) for an OS selection.
+
+    mode is one of "none", "tests", or "all".
+    An empty list under select="tests" or select="none" returns "none" (skip runner).
+    unknown select values fail closed to "all".
+    """
+    select = report.get("select")
+    if select == "all":
+        return "all", [], f"rco tests --os {os_name} selected every test"
+    if select not in {"tests", "none"}:
+        return (
+            "all",
+            [],
+            f"rco tests --os {os_name} returned unknown select {select!r}; running every test",
+        )
+    raw = report.get("nodes") or report.get("tests") or []
+    entries = [str(t) for t in raw if t]
+    runnable = [t for t in entries if _is_pytest_target(t)]
+    if select == "none" or not runnable:
+        return "none", [], f"rco tests --os {os_name} selected no tests; skipping runner"
+    if len(json.dumps(runnable).encode("utf-8")) > MAX_TESTS_JSON_BYTES:
+        return (
+            "all",
+            [],
+            f"rco tests --os {os_name} selected {len(runnable)} entries (output limit); running every test",
+        )
+    return "tests", runnable, f"rco tests --os {os_name} selected {len(runnable)} test target(s)"
+
+
+def select_targets(
+    repo: Path,
+    *,
+    env: dict[str, str] | None = None,
+    loader: Callable[..., tuple[dict | None, str]] = load_os_report,
+) -> dict[str, dict[str, object]]:
+    """compute run/mode/tests/reason for every target OS."""
+    e = os.environ if env is None else env
+    use_rco = parse_bool(e.get("USE_RCO_OS"), default=True)
+    rco_python = (e.get("RCO_PYTHON") or "").strip() or sys.executable
+    base, head = range_from_env(e)
+    scope = f"{base[:12]}..{head[:12]}" if (base and head) else "HEAD"
+
+    results: dict[str, dict[str, object]] = {}
+    for target, os_name in TARGETS:
+        enabled = parse_bool(e.get(f"RUN_{target.upper()}"), default=True)
+        if not enabled:
+            results[target] = {
+                "run": False,
+                "mode": "none",
+                "tests": [],
+                "reason": f"{target} disabled by workflow input",
+                "scope": scope,
+            }
+            continue
+        if not use_rco:
+            results[target] = {
+                "run": True,
+                "mode": "all",
+                "tests": [],
+                "reason": "use_rco_os=false; running every test",
+                "scope": scope,
+            }
+            continue
+        report, error = loader(os_name, repo, rco_python=rco_python, base=base, head=head)
+        if report is None:
+            mode, tests, reason = "all", [], error
+        else:
+            mode, tests, reason = decide_os(report, os_name)
+        results[target] = {
+            "run": mode != "none",
+            "mode": mode,
+            "tests": tests,
+            "reason": reason,
+            "scope": scope,
+        }
+    return results
+
+
+def write_github_output(results: dict[str, dict[str, object]], output_path: str) -> None:
+    if not output_path:
+        return
+    lines: list[str] = []
+    for target, info in results.items():
+        run_flag = "true" if info["run"] else "false"
+        mode = str(info["mode"])
+        tests_json = json.dumps(info["tests"], separators=(",", ":"))
+        lines.append(f"run_{target}={run_flag}")
+        lines.append(f"mode_{target}={mode}")
+        lines.append(f"tests_{target}={tests_json}")
+    with open(output_path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def write_select_summary(results: dict[str, dict[str, object]], summary_path: str) -> None:
+    if not summary_path:
+        return
+    lines = [
+        "### OS pytest selection",
+        "",
+        "| target | run | mode | count | scope | reason |",
+        "| :--- | :--- | :--- | ---: | :--- | :--- |",
+    ]
+    for target, info in results.items():
+        tests = info["tests"]
+        count = len(tests) if isinstance(tests, list) else 0
+        run_s = "true" if info["run"] else "false"
+        lines.append(
+            f"| `{target}` | `{run_s}` | `{info['mode']}` "
+            f"| {count} | `{info['scope']}` | {info['reason']} |"
+        )
+    lines.append("")
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def write_run_summary(
+    os_name: str,
+    mode: str,
+    tests: list[str],
+    pytest_args: list[str],
+    pythonutf8_zero: bool,
+    summary_path: str,
+) -> None:
+    if not summary_path:
+        return
+    args_s = " ".join(pytest_args) or "(none)"
+    utf8_s = "true" if pythonutf8_zero else "false"
+    lines = [
+        f"### pytest ({os_name})",
+        "",
+        f"- mode: `{mode}`",
+        f"- selected targets: {len(tests)}",
+        f"- pytest args: `{args_s}`",
+        f"- PYTHONUTF8=0: `{utf8_s}`",
+        "",
+    ]
+    if tests:
+        lines.append("<details><summary>selected targets</summary>")
+        lines.append("")
+        lines.extend(f"- `{t}`" for t in tests[:200])
+        if len(tests) > 200:
+            lines.append(f"- ... ({len(tests) - 200} more)")
+        lines.append("")
+        lines.append("</details>")
+        lines.append("")
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def run_pytest(
+    os_name: str,
+    repo: Path,
+    *,
+    mode: str,
+    tests: list[str],
+    pytest_args: list[str],
+    pythonutf8_zero: bool = False,
+    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> int:
+    """Invoke pytest for the selected mode and targets."""
+    if mode == "none" or (mode == "tests" and not tests):
+        print(f"run_os_pytest ({os_name}): no tests selected; skipping pytest")
+        return 0
+    cmd = [sys.executable, "-m", "pytest", *pytest_args]
+    if mode == "tests":
+        cmd.extend(tests)
+    env = os.environ.copy()
+    if pythonutf8_zero:
+        env["PYTHONUTF8"] = "0"
+    print(f"run_os_pytest ({os_name}): running {' '.join(cmd)}")
+    proc = runner(cmd, cwd=repo, env=env, check=False)
+    return int(proc.returncode)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="shared os pytest selector and runner")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--select", action="store_true", help="select tests per target os")
+    group.add_argument("--run", action="store_true", help="run pytest for one target os")
+    parser.add_argument("--os", dest="os_name", choices=("windows", "macos", "linux"))
+    parser.add_argument("--repo", default=".", help="repository root (default: .)")
+    args = parser.parse_args(argv)
+    repo = Path(args.repo).resolve()
+
+    if args.select:
+        results = select_targets(repo)
+        for target, info in results.items():
+            print(f"select[{target}]: run={info['run']} mode={info['mode']} ({info['reason']})")
+        write_github_output(results, os.environ.get("GITHUB_OUTPUT", ""))
+        write_select_summary(results, os.environ.get("GITHUB_STEP_SUMMARY", ""))
+        return 0
+
+    if not args.os_name:
+        parser.error("--run requires --os")
+    mode = (os.environ.get("MODE") or "all").strip()
+    raw_tests = (os.environ.get("SELECTED_TESTS_JSON") or "[]").strip()
+    try:
+        parsed = json.loads(raw_tests)
+        tests = [str(t) for t in parsed if t] if isinstance(parsed, list) else []
+    except json.JSONDecodeError:
+        mode, tests = "all", []
+    pytest_args = shlex.split(os.environ.get("PYTEST_ARGS") or "")
+    pythonutf8_zero = parse_bool(os.environ.get("PYTHONUTF8_ZERO"), default=False)
+    write_run_summary(
+        args.os_name,
+        mode,
+        tests,
+        pytest_args,
+        pythonutf8_zero,
+        os.environ.get("GITHUB_STEP_SUMMARY", ""),
+    )
+    return run_pytest(
+        args.os_name,
+        repo,
+        mode=mode,
+        tests=tests,
+        pytest_args=pytest_args,
+        pythonutf8_zero=pythonutf8_zero,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
