@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -35,6 +37,12 @@ _GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_SYSTEM": os.devnull,
 }
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_range_scan_action import find_bash  # noqa: E402
+
+BASH = find_bash()
 
 
 def text(path: Path) -> str:
@@ -139,6 +147,7 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
 
 
+@unittest.skipUnless(shutil.which("git") and BASH, "git and bash needed")
 class TagOnMain(unittest.TestCase):
     """The shipped 'tagged commit is on main' script, run with bash."""
 
@@ -169,7 +178,7 @@ class TagOnMain(unittest.TestCase):
 
     def run_script(self, sha: str, ref_name: str, allow_pre: bool) -> int:
         env = dict(os.environ, **_GIT_ENV, TAG_SHA=sha, REF_NAME=ref_name, ALLOW_PRE="true" if allow_pre else "false")
-        return subprocess.run(["bash", "-c", self.script], cwd=self.work, env=env, capture_output=True, text=True).returncode
+        return subprocess.run([BASH, "-c", self.script], cwd=self.work, env=env, capture_output=True, text=True).returncode
 
     def test_final_tag_on_main_passes(self) -> None:
         self.assertEqual(self.run_script(self.on_main, "v1.1.0", False), 0)
@@ -188,11 +197,12 @@ class TagOnMain(unittest.TestCase):
         self.assertNotEqual(self.run_script(self.on_main, "vnext", True), 0)
 
 
+@unittest.skipUnless(BASH, "bash needed")
 class VersionMatch(unittest.TestCase):
     def test_unknown_version_check_is_refused(self) -> None:
         script = step_run(text(BUILD), "tag matches the built version")
         env = dict(os.environ, REF_NAME="v1.0.0", DIST_NAME="x", VERSION_CHECK="other")
-        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        r = subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
 
 
