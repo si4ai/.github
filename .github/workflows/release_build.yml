@@ -224,7 +224,7 @@ jobs:
         run: |
           echo "release_build: unknown dist_source $DIST_SOURCE"
           exit 2
-      - name: Tag matches the built version
+      - name: tag matches the built version
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
