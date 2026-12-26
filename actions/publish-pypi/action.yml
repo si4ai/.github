@@ -1,0 +1,50 @@
+# Shared pypi publish steps for each product's publish_pypi job.
+# A composite action runs as steps of the caller's job, so the OIDC
+# job_workflow_ref stays the caller's release.yml, which the pypi trusted
+# publisher is bound to. Do not move these steps into a reusable workflow:
+# pypi would then see that workflow's file name and refuse
+# (https://docs.pypi.org/trusted-publishers/troubleshooting/, "Reusable
+# workflows on GitHub").
+# The caller keeps environment: pypi and permissions id-token: write, and
+# checks this action out by commit sha.
+name: publish-pypi
+description: >-
+  Download the dist artifact, refuse unless the gh-action-pypi-publish image
+  digest matches the pin, then publish to pypi with trusted publishing.
+inputs:
+  artifact:
+    description: artifact name holding the sdist and wheel
+    required: false
+    default: dist
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: dist/
+    # v1.14.3: its image carries pip 26.2, but pip runs only at image build,
+    # against hash constraints; the upload (twine, id, sigstore, requests)
+    # trusts the image's certifi 2026.10.19, which has no emSign ECC G3
+    # root. PEP 740 attestations are on by default.
+    # The action pulls ghcr.io/pypa/gh-action-pypi-publish:<action-sha>, a
+    # mutable registry tag. Resolve it and refuse unless the digest matches
+    # the pin on the uses line; bump ACTION_SHA, WANT_DIGEST and the uses
+    # pin together.
+    - name: publish image digest matches pin
+      shell: bash
+      env:
+        ACTION_SHA: "7245906fb61fa33a13554f9d5fb856fe61758086"
+        WANT_DIGEST: "sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc"
+      run: |
+        set -eu
+        token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:pypa/gh-action-pypi-publish:pull" \
+          | python3 -c "import sys,json; print(json.load(sys.stdin)['token'])")
+        got=$(curl -fsSI \
+          -H "Authorization: Bearer ${token}" \
+          -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json" \
+          "https://ghcr.io/v2/pypa/gh-action-pypi-publish/manifests/${ACTION_SHA}" \
+          | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2; exit}')
+        test -n "$got"
+        test "$got" = "$WANT_DIGEST"
+    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3 image sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc

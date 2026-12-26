@@ -1,0 +1,71 @@
+# PyPI release. Trusted publishing (OIDC): no stored token.
+# The publisher is bound to this file name (release.yml) and the environment
+# name (pypi); renaming either breaks publishing.
+#   workflow_dispatch from main -> build and verify only, no upload (dry run).
+#   push of a v* tag -> build and verify -> publish to PyPI (environment: pypi)
+# The build and verify steps live in si4ai/.github release_build.yml, and the
+# publish steps in the si4ai/.github composite action actions/publish-pypi.
+# The publish job stays here: pypi binds the trusted publisher to this file.
+# Replace <PINNED_SHA> with the si4ai/.github commit that has both, and fill
+# the repo inputs (docs/release-flow.md, "Shared pypi release workflow").
+name: release
+
+"on":
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # The whole ci.yml at this ref first; ci_gate must be green before
+  # anything is built for PyPI. Grant every scope the called ci.yml and its
+  # nested shared workflows ask for, or the run fails at startup.
+  ci:
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+      statuses: read
+      security-events: write
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/release_build.yml@<PINNED_SHA>
+    with:
+      dist_name: <DIST_NAME>
+      install_command: <INSTALL_COMMAND>
+      test_command: <TEST_COMMAND>
+      smoke_command: <SMOKE_COMMAND>
+
+  # no pypi publish without a validator pass at this code: a pass on the tag
+  # sha, or on an ancestor when only changelog files and release version
+  # swaps changed (si4ai/.github docs/release-pass-gate.md).
+  pass_gate:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      statuses: read
+    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@<PINNED_SHA>
+
+  publish_pypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, pass_gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/<PYPI_PROJECT>/
+    permissions:
+      id-token: write
+    steps:
+      - uses: si4ai/.github/actions/publish-pypi@<PINNED_SHA>

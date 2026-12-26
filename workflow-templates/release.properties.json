@@ -1,0 +1,12 @@
+{
+  "name": "si4ai PyPI release",
+  "description": "Tag-triggered PyPI release through the shared si4ai/.github release_build workflow and publish-pypi action.",
+  "iconName": "package",
+  "categories": [
+    "Python",
+    "CI"
+  ],
+  "filePatterns": [
+    "pyproject.toml$"
+  ]
+}

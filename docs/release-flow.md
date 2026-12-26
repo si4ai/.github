@@ -349,6 +349,46 @@ as repo-context-optimizer and hybrid-classifier. Its first release is
 - **PRs onto `main`.** Any PR that lands on `main` alone, such as a
   CI or docs change outside a release fold, needs a validator Pass.
 
+## Shared pypi release workflow
+
+the-mill, repo-context-optimizer, hybrid-classifier, md2xarticle and
+agent-efficiency-dashboard each carry their own copy of the release
+build, verify and publish steps in `.github/workflows/release.yml`.
+The shared copies live here:
+
+- `.github/workflows/release_build.yml`: a reusable workflow with the
+  build and verify steps. Inputs cover what differs per repo: the dist
+  source (built here, or the dist ci built, as in the-mill), the shared
+  tools checkout, install, test, dist check, wheel smoke and extra verify
+  commands, the version check (`files` or `metadata`), pre-release tags
+  on `release/X.Y.Z` (the-mill), the dry-run-from-main check, and when
+  the `dist` artifact is uploaded (`always`, `tag` or `never`).
+- `actions/publish-pypi/action.yml`: a composite action with the publish
+  steps: download the `dist` artifact, refuse unless the
+  `gh-action-pypi-publish` image digest matches the pin, then
+  `pypa/gh-action-pypi-publish`.
+- `workflow-templates/release.yml`: the thin caller for a new repo.
+
+The `publish_pypi` job stays in each repo's own `release.yml`. PyPI
+trusted publishing takes the workflow file name from the OIDC
+`job_workflow_ref` claim. When a job runs inside a reusable workflow,
+that claim names the reusable workflow, and PyPI does not support
+reusable workflows in another repo
+([troubleshooting](https://docs.pypi.org/trusted-publishers/troubleshooting/),
+"Reusable workflows on GitHub";
+[warehouse#11096](https://github.com/pypi/warehouse/issues/11096)). A
+publish job inside `release_build.yml` would present
+`si4ai/.github`'s file and be refused. A composite action runs as steps
+of the caller's job, so `job_workflow_ref` stays the repo's
+`release.yml`.
+
+A repo moves over with one PR onto its release branch that replaces the
+`build`/`verify` job with a call to `release_build.yml` and the
+`publish_pypi` steps with the `publish-pypi` action, both pinned to one
+si4ai/.github commit sha. The `ci` job, its permissions and secrets, and
+the `pass_gate` call stay as they are. Check the move with a
+`workflow_dispatch` dry run from `main` before the next tag.
+
 ## Gardener PR remeasure comment
 
 On release, fold and bump PRs, gardener posts a remeasure comment as

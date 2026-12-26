@@ -1,0 +1,182 @@
+"""Shared pypi release pieces: release_build.yml, actions/publish-pypi and the release.yml template.
+
+Checks the pins, that publishing stays out of the reusable workflow (pypi
+matches the OIDC job_workflow_ref, which names a reusable workflow), and
+runs the shipped tag-on-main shell text against real git repos.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / ".github" / "workflows" / "release_build.yml"
+ACTION = ROOT / "actions" / "publish-pypi" / "action.yml"
+TEMPLATE = ROOT / "workflow-templates" / "release.yml"
+PROPS = ROOT / "workflow-templates" / "release.properties.json"
+
+PYPI_SHA = "7245906fb61fa33a13554f9d5fb856fe61758086"
+PYPI_DIGEST = "sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc"
+PINNED = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "release",
+    "GIT_AUTHOR_EMAIL": "release@users.noreply.github.com",
+    "GIT_COMMITTER_NAME": "release",
+    "GIT_COMMITTER_EMAIL": "release@users.noreply.github.com",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+}
+
+
+def load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def steps_of(doc: dict) -> list[dict]:
+    out = []
+    for job in (doc.get("jobs") or {}).values():
+        out.extend(job.get("steps") or [])
+    out.extend((doc.get("runs") or {}).get("steps") or [])
+    return out
+
+
+def uses_in(doc: dict) -> list[str]:
+    out = [s["uses"] for s in steps_of(doc) if "uses" in s]
+    for job in (doc.get("jobs") or {}).values():
+        if "uses" in job:
+            out.append(job["uses"])
+    return out
+
+
+def step_named(doc: dict, name: str) -> dict:
+    return next(s for s in steps_of(doc) if s.get("name") == name)
+
+
+class PinChecks(unittest.TestCase):
+    def test_every_remote_action_is_pinned_to_a_sha(self) -> None:
+        for path in (BUILD, ACTION):
+            for uses in uses_in(load(path)):
+                if uses.startswith("./"):
+                    continue
+                self.assertRegex(uses, PINNED, f"{path.name}: {uses}")
+
+    def test_publish_action_pins_match_the_repos(self) -> None:
+        text = ACTION.read_text(encoding="utf-8")
+        self.assertIn(f"pypa/gh-action-pypi-publish@{PYPI_SHA}", text)
+        self.assertIn(PYPI_DIGEST, text)
+        step = step_named(load(ACTION), "publish image digest matches pin")
+        self.assertEqual(step["env"]["ACTION_SHA"], PYPI_SHA)
+        self.assertEqual(step["env"]["WANT_DIGEST"], PYPI_DIGEST)
+
+
+class PublishStaysInTheCaller(unittest.TestCase):
+    def test_build_workflow_never_publishes_or_asks_for_oidc(self) -> None:
+        doc = load(BUILD)
+        self.assertNotIn("id-token", json.dumps(doc.get("permissions", {})))
+        for job in doc["jobs"].values():
+            self.assertNotIn("id-token", job.get("permissions", {}))
+            self.assertNotIn("environment", job)
+        for uses in uses_in(doc):
+            self.assertNotIn("gh-action-pypi-publish", uses)
+        self.assertEqual(set(doc[True]), {"workflow_call"})
+
+    def test_publish_action_is_composite(self) -> None:
+        doc = load(ACTION)
+        self.assertEqual(doc["runs"]["using"], "composite")
+        names = [s.get("name") or s.get("uses") for s in doc["runs"]["steps"]]
+        self.assertEqual(names[0].split("@")[0], "actions/download-artifact")
+        self.assertEqual(names[1], "publish image digest matches pin")
+        self.assertTrue(names[2].startswith("pypa/gh-action-pypi-publish@"))
+
+    def test_template_publishes_from_its_own_job(self) -> None:
+        doc = load(TEMPLATE)
+        job = doc["jobs"]["publish_pypi"]
+        self.assertNotIn("uses", job)
+        self.assertEqual(job["environment"]["name"], "pypi")
+        self.assertEqual(job["permissions"], {"id-token": "write"})
+        self.assertEqual(len(job["steps"]), 1)
+        self.assertTrue(job["steps"][0]["uses"].startswith("si4ai/.github/actions/publish-pypi@"))
+        self.assertEqual(job["needs"], ["build", "pass_gate"])
+        self.assertTrue(doc["jobs"]["build"]["uses"].startswith("si4ai/.github/.github/workflows/release_build.yml@"))
+        self.assertTrue(doc["jobs"]["pass_gate"]["uses"].startswith("si4ai/.github/.github/workflows/release_pass_gate.yml@"))
+        self.assertEqual(doc["permissions"], {})
+        json.loads(PROPS.read_text(encoding="utf-8"))
+
+    def test_template_inputs_exist_in_release_build(self) -> None:
+        declared = set(load(BUILD)[True]["workflow_call"]["inputs"])
+        for key in load(TEMPLATE)["jobs"]["build"]["with"]:
+            self.assertIn(key, declared)
+
+
+def git(cwd: Path, *args: str) -> str:
+    env = dict(os.environ, **_GIT_ENV)
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+class TagOnMain(unittest.TestCase):
+    """The shipped 'tagged commit is on main' script, run with bash."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.script = step_named(load(BUILD), "tagged commit is on main")["run"]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.remote = root / "remote.git"
+        self.work = root / "work"
+        git(root, "init", "-q", "--bare", "-b", "main", str(self.remote))
+        git(root, "clone", "-q", str(self.remote), str(self.work))
+        (self.work / "f").write_text("1\n")
+        git(self.work, "add", "f")
+        git(self.work, "commit", "-q", "-m", "one")
+        git(self.work, "push", "-q", "origin", "main")
+        self.on_main = git(self.work, "rev-parse", "HEAD")
+        git(self.work, "checkout", "-q", "-b", "release/1.2.0")
+        (self.work / "f").write_text("2\n")
+        git(self.work, "commit", "-q", "-am", "two")
+        git(self.work, "push", "-q", "origin", "release/1.2.0")
+        self.on_release = git(self.work, "rev-parse", "HEAD")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def run_script(self, sha: str, ref_name: str, allow_pre: bool) -> int:
+        env = dict(os.environ, **_GIT_ENV, TAG_SHA=sha, REF_NAME=ref_name, ALLOW_PRE="true" if allow_pre else "false")
+        return subprocess.run(["bash", "-c", self.script], cwd=self.work, env=env, capture_output=True, text=True).returncode
+
+    def test_final_tag_on_main_passes(self) -> None:
+        self.assertEqual(self.run_script(self.on_main, "v1.1.0", False), 0)
+        self.assertEqual(self.run_script(self.on_main, "v1.1.0", True), 0)
+
+    def test_tag_off_main_fails(self) -> None:
+        self.assertNotEqual(self.run_script(self.on_release, "v1.2.0", False), 0)
+        self.assertNotEqual(self.run_script(self.on_release, "v1.2.0", True), 0)
+
+    def test_prerelease_only_when_allowed_and_on_its_release_branch(self) -> None:
+        self.assertEqual(self.run_script(self.on_release, "v1.2.0rc1", True), 0)
+        self.assertNotEqual(self.run_script(self.on_release, "v1.2.0rc1", False), 0)
+        self.assertNotEqual(self.run_script(self.on_release, "v1.3.0rc1", True), 0)
+
+    def test_unknown_tag_shape_fails_when_prereleases_allowed(self) -> None:
+        self.assertNotEqual(self.run_script(self.on_main, "vnext", True), 0)
+
+
+class VersionMatch(unittest.TestCase):
+    def test_unknown_version_check_is_refused(self) -> None:
+        script = step_named(load(BUILD), "Tag matches the built version")["run"]
+        env = dict(os.environ, REF_NAME="v1.0.0", DIST_NAME="x", VERSION_CHECK="other")
+        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
