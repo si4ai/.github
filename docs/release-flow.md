@@ -321,6 +321,34 @@ repo-context-optimizer. Its first release is `0.1.0`.
   sync to hybrid-classifier until that drift is settled.
 - **No pre-release.** Like repo-context-optimizer, no rc step.
 
+## agent-efficiency-dashboard
+
+agent-efficiency-dashboard (`aed`) uses the same release branch flow
+as repo-context-optimizer and hybrid-classifier. Its first release is
+`0.1.0`.
+
+- **CI.** One `ci.yml` with the pytest matrix (3.10 to 3.13), the
+  shared `pytest_os` workflow, `package` (sdist and wheel,
+  `twine check`, `aed` cli smoke), `hygiene`, `hidden_code`,
+  `pack`, `pr_text` and `codeql`, joined by `ci_gate`. It has no
+  `ci/gate.toml` yet. `ci.yml` has `workflow_call` so
+  `release.yml` can run it at a tag.
+- **Release.** `release.yml` mirrors hybrid-classifier: a
+  `workflow_dispatch` from `main` builds and verifies only, and a
+  `v*` tag push on `main` reruns `ci.yml`, checks the tag against
+  the built version, builds the sdist and wheel, and publishes to PyPI
+  by trusted publishing through the `pypi` environment, after the
+  shared release pass gate. Never upload by hand and never with twine.
+- **Pre-ship remeasure.** Like repo-context-optimizer and
+  hybrid-classifier, no rc step: gardener remeasures from the
+  `release/X.Y.Z` head before the fold into `main` and before PyPI.
+- **Rulesets.** `main`, `release` (`release/**`) and `release tags`
+  (`v*`) are not set up on this repo yet, and it has no
+  `release_queue.yml` yet. Until they are, the release desk checks
+  `ci_gate` and the validator Pass by hand before each merge and fold.
+- **PRs onto `main`.** Any PR that lands on `main` alone, such as a
+  CI or docs change outside a release fold, needs a validator Pass.
+
 ## Gardener PR remeasure comment
 
 On release, fold and bump PRs, gardener posts a remeasure comment as
