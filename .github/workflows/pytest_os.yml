@@ -1,0 +1,298 @@
+# Shared OS-specific pytest gate, called from each product's ci.yml or a
+# manual workflow_dispatch caller.
+#
+#   select              fast ubuntu-24.04 pre-check that runs rco tests --os
+#                       against the change range (or HEAD when force_full is
+#                       true / manual dispatch / tag push) and skips any OS
+#                       runner whose selected test list is empty.
+#   pytest_windows      windows-latest matrix (optional PYTHONUTF8=0 for cp1252)
+#   pytest_macos        macos-latest matrix
+#   pytest_linux_arm64  ubuntu-24.04-arm matrix
+#
+# Every OS job runs the same shared tools/run_os_pytest.py script from this
+# repo at the caller's pinned SHA; caller repos need zero local runner scripts.
+# Every action is pinned to a full SHA.
+name: pytest_os
+
+on:
+  workflow_call:
+    inputs:
+      python_versions:
+        description: "JSON array of Python versions for the OS runner matrices"
+        type: string
+        required: false
+        default: '["3.10", "3.13"]'
+      install_cmd:
+        description: "Shell command that installs the caller package and test dependencies"
+        type: string
+        required: false
+        default: 'pip install -e ".[dev]"'
+      pytest_args:
+        description: "Extra pytest arguments (parsed with shlex.split)"
+        type: string
+        required: false
+        default: ""
+      rco_version:
+        description: "Pinned repo-context-optimizer version installed in an isolated venv"
+        type: string
+        required: false
+        default: "0.4.7"
+      use_rco_os:
+        description: "Use rco tests --os to select only OS-relevant tests (false runs full suite)"
+        type: boolean
+        required: false
+        default: true
+      force_full:
+        description: "Select all OS-applicable tests at HEAD instead of intersecting BASE..HEAD"
+        type: boolean
+        required: false
+        default: false
+      run_windows:
+        description: "run the windows-latest job"
+        type: boolean
+        required: false
+        default: true
+      run_macos:
+        description: "run the macos-latest job"
+        type: boolean
+        required: false
+        default: true
+      run_linux_arm64:
+        description: "run the ubuntu-24.04-arm job"
+        type: boolean
+        required: false
+        default: true
+      windows_utf8_zero:
+        description: "Set PYTHONUTF8=0 on Windows pytest runs to surface cp1252 issues"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_windows: ${{ steps.select.outputs.run_windows }}
+      mode_windows: ${{ steps.select.outputs.mode_windows }}
+      tests_windows: ${{ steps.select.outputs.tests_windows }}
+      run_macos: ${{ steps.select.outputs.run_macos }}
+      mode_macos: ${{ steps.select.outputs.mode_macos }}
+      tests_macos: ${{ steps.select.outputs.tests_macos }}
+      run_linux_arm64: ${{ steps.select.outputs.run_linux_arm64 }}
+      mode_linux_arm64: ${{ steps.select.outputs.mode_linux_arm64 }}
+      tests_linux_arm64: ${{ steps.select.outputs.tests_linux_arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # This repo at the exact commit the caller pinned in its uses: line.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: copy shared runner script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
+          rm -rf .si4ai-github
+      - name: Set up Python for rco
+        if: inputs.use_rco_os
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned rco in isolated venv
+        if: inputs.use_rco_os
+        shell: bash
+        env:
+          RCO_VERSION: ${{ inputs.rco_version }}
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/rco-venv"
+          "$RUNNER_TEMP/rco-venv/bin/pip" install --no-cache-dir "repo-context-optimizer==$RCO_VERSION"
+      - name: Select OS-relevant tests
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          USE_RCO_OS: ${{ inputs.use_rco_os }}
+          FORCE_FULL: ${{ inputs.force_full }}
+          RUN_WINDOWS: ${{ inputs.run_windows }}
+          RUN_MACOS: ${{ inputs.run_macos }}
+          RUN_LINUX_ARM64: ${{ inputs.run_linux_arm64 }}
+          RCO_PYTHON: ${{ runner.temp }}/rco-venv/bin/python
+        run: python3 "$RUNNER_TEMP/run_os_pytest.py" --select
+
+  pytest_windows:
+    needs: select
+    if: >-
+      always() && !cancelled() && inputs.run_windows &&
+      (needs.select.result != 'success' || needs.select.outputs.run_windows == 'true')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python_versions) }}
+    steps:
+      - name: Fail when select failed
+        if: needs.select.result != 'success'
+        shell: bash
+        run: |
+          echo "select did not succeed: ${{ needs.select.result }}"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: copy shared runner script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
+          rm -rf .si4ai-github
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        shell: bash
+        env:
+          INSTALL_CMD: ${{ inputs.install_cmd }}
+        run: bash -euo pipefail -c "$INSTALL_CMD"
+      - name: Run Windows pytest
+        shell: bash
+        env:
+          MODE: ${{ needs.select.outputs.mode_windows }}
+          SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_windows }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          PYTHONUTF8_ZERO: ${{ inputs.windows_utf8_zero }}
+        run: python "$RUNNER_TEMP/run_os_pytest.py" --run --os windows
+
+  pytest_macos:
+    needs: select
+    if: >-
+      always() && !cancelled() && inputs.run_macos &&
+      (needs.select.result != 'success' || needs.select.outputs.run_macos == 'true')
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python_versions) }}
+    steps:
+      - name: Fail when select failed
+        if: needs.select.result != 'success'
+        shell: bash
+        run: |
+          echo "select did not succeed: ${{ needs.select.result }}"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: copy shared runner script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
+          rm -rf .si4ai-github
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        shell: bash
+        env:
+          INSTALL_CMD: ${{ inputs.install_cmd }}
+        run: bash -euo pipefail -c "$INSTALL_CMD"
+      - name: Run macOS pytest
+        shell: bash
+        env:
+          MODE: ${{ needs.select.outputs.mode_macos }}
+          SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_macos }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          PYTHONUTF8_ZERO: "false"
+        run: python "$RUNNER_TEMP/run_os_pytest.py" --run --os macos
+
+  pytest_linux_arm64:
+    needs: select
+    if: >-
+      always() && !cancelled() && inputs.run_linux_arm64 &&
+      (needs.select.result != 'success' || needs.select.outputs.run_linux_arm64 == 'true')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python_versions) }}
+    steps:
+      - name: Fail when select failed
+        if: needs.select.result != 'success'
+        shell: bash
+        run: |
+          echo "select did not succeed: ${{ needs.select.result }}"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: copy shared runner script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
+          rm -rf .si4ai-github
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        shell: bash
+        env:
+          INSTALL_CMD: ${{ inputs.install_cmd }}
+        run: bash -euo pipefail -c "$INSTALL_CMD"
+      - name: Run Linux ARM64 pytest
+        shell: bash
+        env:
+          MODE: ${{ needs.select.outputs.mode_linux_arm64 }}
+          SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_linux_arm64 }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          PYTHONUTF8_ZERO: "false"
+        run: python "$RUNNER_TEMP/run_os_pytest.py" --run --os linux
