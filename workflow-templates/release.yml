@@ -22,29 +22,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The whole ci.yml at this ref first; ci_gate must be green before
-  # anything is built for PyPI. Grant every scope the called ci.yml and its
-  # nested shared workflows ask for, or the run fails at startup.
-  ci:
+  # No ci.yml call at the tag: release_build proves ci_gate already passed
+  # on this tree (ci_check: passed, the default) and reruns no tests.
+  build:
     permissions:
       contents: read
       actions: read
       checks: read
-      issues: read
-      pull-requests: read
-      statuses: read
-      security-events: write
-    uses: ./.github/workflows/ci.yml
-
-  build:
-    needs: ci
-    permissions:
-      contents: read
     uses: si4ai/.github/.github/workflows/release_build.yml@<PINNED_SHA>
     with:
       dist_name: <DIST_NAME>
       install_command: <INSTALL_COMMAND>
-      test_command: <TEST_COMMAND>
       smoke_command: <SMOKE_COMMAND>
 
   # no pypi publish without a validator pass at this code: a pass on the tag

@@ -20,6 +20,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import release_ci_passed  # noqa: E402
 BUILD = ROOT / ".github" / "workflows" / "release_build.yml"
 ACTION = ROOT / "actions" / "publish-pypi" / "action.yml"
 TEMPLATE = ROOT / "workflow-templates" / "release.yml"
@@ -204,6 +206,153 @@ class VersionMatch(unittest.TestCase):
         env = dict(os.environ, REF_NAME="v1.0.0", DIST_NAME="x", VERSION_CHECK="other")
         r = subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
+
+
+class NoTestRerunByDefault(unittest.TestCase):
+    """pypi tag publish proves ci_gate already passed on this tree and reruns no tests."""
+
+    def test_build_proves_ci_gate_passed_by_default(self) -> None:
+        src = text(BUILD)
+        inputs = block(block(block(src, "on", 0), "workflow_call", 2), "inputs", 4)
+        ci_check = block(inputs, "ci_check", 6)
+        self.assertIn("default: passed", ci_check)
+        self.assertIn("python3 .si4ai-release-tools/tools/release_ci_passed.py", src)
+        self.assertIn("      - name: ci_gate already passed on this tree", src)
+
+    def test_tests_step_runs_only_when_rerun_is_asked(self) -> None:
+        src = text(BUILD)
+        i = src.index("      - name: Tests\n")
+        step = src[i:src.index("\n      - ", i + 1)]
+        self.assertIn("inputs.ci_check == 'rerun'", step)
+
+    def test_lookup_can_read_checks_and_runs(self) -> None:
+        src = text(BUILD)
+        job = block(block(src, "jobs", 0), "build", 2)
+        self.assertIn("      actions: read", job)
+        self.assertIn("      checks: read", job)
+
+    def test_template_does_not_rerun_ci_at_the_tag(self) -> None:
+        jobs = block(text(TEMPLATE), "jobs", 0)
+        self.assertNotIn("ci", keys_at(jobs, 2))
+        self.assertNotIn("./.github/workflows/ci.yml", text(TEMPLATE))
+        build = block(jobs, "build", 2)
+        self.assertNotIn("needs:", build)
+        self.assertIn("      actions: read", build)
+        self.assertIn("      checks: read", build)
+        self.assertNotIn("test_command", build)
+
+
+REPO = "si4ai/example"
+TREE = "a" * 40
+OTHER_TREE = "b" * 40
+HEAD = "1" * 40
+SAME = "2" * 40
+
+
+def check(cid: int, run_id: int, conclusion: str, done: str, name: str = "ci_gate") -> dict:
+    return {
+        "id": cid, "name": name, "status": "completed", "conclusion": conclusion, "completed_at": done,
+        "app": {"slug": "github-actions"},
+        "details_url": f"https://github.com/{REPO}/actions/runs/{run_id}/job/{cid}",
+        "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}/job/{cid}",
+    }
+
+
+def wf_run(event: str, path: str = ".github/workflows/ci.yml", head_repo: str = REPO) -> dict:
+    return {"event": event, "path": path, "repository": {"full_name": REPO},
+            "head_repository": {"full_name": head_repo}}
+
+
+class FakeApi:
+    def __init__(self, checks: dict, runs: dict, trees: dict, recent: list | None = None, pulls: list | None = None):
+        self.checks, self.runs, self.trees = checks, runs, trees
+        self.recent, self.pulls = recent or [], pulls or []
+
+    def __call__(self, path: str) -> object:
+        p = path.split("?")[0]
+        if p == f"/repos/{REPO}/actions/runs":
+            return {"workflow_runs": self.recent}
+        if p.startswith(f"/repos/{REPO}/actions/runs/"):
+            return self.runs[p.rsplit("/", 1)[1]]
+        if p.endswith("/check-runs"):
+            rows = self.checks.get(p.split("/")[-2], [])
+            return {"check_runs": rows, "total_count": len(rows)}
+        if p.endswith("/pulls"):
+            return self.pulls
+        if "/commits/" in p:
+            sha = p.rsplit("/", 1)[1]
+            return {"commit": {"tree": {"sha": self.trees.get(sha, OTHER_TREE)}}}
+        raise AssertionError(path)
+
+
+class CiGateAlreadyPassed(unittest.TestCase):
+    def judge(self, api: FakeApi, shas: list[str], run_id: str = "999") -> tuple[bool, str]:
+        return release_ci_passed.judge(api, REPO, shas, TREE, run_id)
+
+    def test_merge_queue_pass_on_same_tree_proves_it(self) -> None:
+        api = FakeApi({SAME: [check(1, 10, "success", "2026-12-27T02:00:00Z")]},
+                      {"10": wf_run("merge_group")}, {HEAD: TREE, SAME: TREE})
+        ok, why = self.judge(api, [HEAD, SAME])
+        self.assertTrue(ok, why)
+
+    def test_called_ci_gate_name_counts(self) -> None:
+        api = FakeApi({HEAD: [check(1, 10, "success", "2026-12-27T02:00:00Z", "ci / ci_gate")]},
+                      {"10": wf_run("push")}, {HEAD: TREE})
+        self.assertTrue(self.judge(api, [HEAD])[0])
+
+    def test_no_earlier_pass_fails(self) -> None:
+        api = FakeApi({}, {}, {HEAD: TREE})
+        ok, why = self.judge(api, [HEAD])
+        self.assertFalse(ok)
+        self.assertIn("no earlier conclusive ci_gate", why)
+
+    def test_newer_failure_overrides_older_pass(self) -> None:
+        api = FakeApi({HEAD: [check(1, 10, "success", "2026-12-27T02:00:00Z"),
+                              check(2, 11, "failure", "2026-12-27T03:00:00Z")]},
+                      {"10": wf_run("push"), "11": wf_run("push")}, {HEAD: TREE})
+        ok, why = self.judge(api, [HEAD])
+        self.assertFalse(ok)
+        self.assertIn("failure", why)
+
+    def test_pull_request_run_is_not_proof(self) -> None:
+        api = FakeApi({HEAD: [check(1, 10, "success", "2026-12-27T02:00:00Z")]},
+                      {"10": wf_run("pull_request")}, {HEAD: TREE})
+        self.assertFalse(self.judge(api, [HEAD])[0])
+
+    def test_fork_run_is_not_proof(self) -> None:
+        api = FakeApi({HEAD: [check(1, 10, "success", "2026-12-27T02:00:00Z")]},
+                      {"10": wf_run("push", head_repo="fork/example")}, {HEAD: TREE})
+        self.assertFalse(self.judge(api, [HEAD])[0])
+
+    def test_this_release_run_is_not_proof(self) -> None:
+        api = FakeApi({HEAD: [check(1, 10, "success", "2026-12-27T02:00:00Z")]},
+                      {"10": wf_run("push", ".github/workflows/release.yml")}, {HEAD: TREE})
+        self.assertFalse(self.judge(api, [HEAD], run_id="10")[0])
+
+    def test_other_tree_is_not_proof(self) -> None:
+        api = FakeApi({SAME: [check(1, 10, "success", "2026-12-27T02:00:00Z")]},
+                      {"10": wf_run("push")}, {HEAD: TREE, SAME: OTHER_TREE})
+        self.assertFalse(self.judge(api, [HEAD, SAME])[0])
+
+    def test_cancelled_newer_run_does_not_hide_pass(self) -> None:
+        api = FakeApi({HEAD: [check(1, 10, "success", "2026-12-27T02:00:00Z"),
+                              check(2, 11, "cancelled", "2026-12-27T03:00:00Z")]},
+                      {"10": wf_run("push"), "11": wf_run("push")}, {HEAD: TREE})
+        self.assertTrue(self.judge(api, [HEAD])[0])
+
+    def test_candidates_include_recent_runs_and_pull_request_heads_on_this_tree(self) -> None:
+        recent = [{"repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+                   "event": "merge_group", "head_commit": {"tree_id": TREE}, "head_sha": SAME}]
+        pulls = [{"head": {"sha": "3" * 40, "repo": {"full_name": REPO}}}]
+        api = FakeApi({}, {}, {HEAD: TREE, SAME: TREE, "3" * 40: TREE}, recent, pulls)
+        with tempfile.TemporaryDirectory() as d:
+            got = release_ci_passed.candidates(api, REPO, HEAD, TREE, Path(d))
+        self.assertEqual(got[0], HEAD)
+        self.assertIn(SAME, got)
+        self.assertIn("3" * 40, got)
+
+    def test_missing_inputs_exit_2(self) -> None:
+        self.assertEqual(release_ci_passed.main([], env={}), 2)
 
 
 if __name__ == "__main__":
