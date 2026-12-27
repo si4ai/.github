@@ -11,7 +11,7 @@ Tag, publish and install stay in each repo's own ship docs.
 ```mermaid
 flowchart TD
     PR[PR opened or synced] --> SELECT[select: gate_plan.py select + plan]
-    PR_EDIT[PR title or body edited] --> PR_TEXT_ONLY[pr_text only]
+    PR_EDIT[PR title or body edited] --> SELECT
     SELECT --> REUSE[reuse-pass v2: job, input_hash, os, py, scope_mode]
     REUSE -->|hit on same input hash| GATE[ci_gate: verifies plan and reuse via API]
     REUSE -->|miss| COMMON[Common scoped checks: pytest, split codeql_python / codeql_actions, pack, hygiene, hidden_code, pr_text, actionlint]
@@ -31,7 +31,7 @@ flowchart TD
     TAG --> REL[release_build.yml: ci_check=passed proves ci_gate passed, zero test reruns]
     REL --> PASSGATE[release_pass_gate.yml: proves Validator Pass]
     PASSGATE --> PYPI[publish-pypi: PyPI Trusted Publishing]
-    PYPI --> INSTALL[Host installs: aws-mill, box, Omen + canonical skill copies]
+    PYPI --> INSTALL[Host installs: aws-mill, box, desktop host + canonical skill copies]
     INSTALL --> CLOSE[Gardener remeasure or Release closes shipped cards]
 ```
 
@@ -137,7 +137,7 @@ cannot be acquired before the job starts, `os_gate` skips with a notice so
 the off-peak nightly schedule catches it. Real test failures on a runner that
 did start always fail `os_gate` red.
 
-Any suite — especially Windows, macOS, or Linux ARM64 — can also be triggered
+Any suite, especially Windows, macOS, or Linux ARM64, can also be triggered
 manually via `workflow_dispatch`. Every passing manual or off-peak OS run
 records a v2 `reuse-key` fingerprint so follow-up PR, `merge_group`, fold,
 and push runs skip that unchanged test automatically.

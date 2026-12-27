@@ -97,7 +97,7 @@ jobs:
           MQ_BASE: ${{ github.event.merge_group.base_sha }}
           MQ_HEAD: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.event.after }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
         run: |
           set -euo pipefail
           BASE=""
@@ -165,7 +165,7 @@ jobs:
       - id: reuse
         uses: si4ai/.github/.github/actions/reuse-pass@<PINNED_SHA>
         with:
-          jobs: "pytest codeql_python codeql_actions pack"
+          jobs: "pytest codeql_python codeql_actions pack pytest_windows pytest_macos pytest_linux_arm64"
           python-version: "3.12"
           input-hash: "true"
           scope-mode: ${{ needs.select.outputs.scope_mode }}
@@ -221,8 +221,10 @@ jobs:
   # with a notice so the off-peak schedule catches it; real test failures on a
   # started runner always fail red.
   pytest_windows:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows')
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == '')
     permissions:
       contents: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
@@ -236,8 +238,10 @@ jobs:
 
   # Optional manual macOS and Linux ARM64 runs (off-peak nightly stays in pytest-os.yml).
   pytest_macos:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_macos')
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_macos') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_macos == '')
     permissions:
       contents: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
@@ -250,8 +254,10 @@ jobs:
       defer_unavailable: true
 
   pytest_linux_arm64:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_linux_arm64')
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_linux_arm64') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_linux_arm64 == '')
     permissions:
       contents: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>

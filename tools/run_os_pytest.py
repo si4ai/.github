@@ -343,6 +343,131 @@ def judge_os_jobs(
     return errors, notices, rows
 
 
+OS_LEG_PREFIX: dict[str, str] = {
+    "pytest_windows": "windows",
+    "pytest_macos": "macos",
+    "pytest_linux_arm64": "linux_arm64",
+}
+
+
+def expected_python_versions(raw: str | None) -> list[str]:
+    """matrix Python versions from the python_versions input (JSON array)."""
+    try:
+        data = json.loads(raw or "")
+    except ValueError:
+        data = None
+    if isinstance(data, list):
+        out = [str(v).strip() for v in data if str(v).strip()]
+        if out:
+            return out
+    return ["3.10", "3.13"]
+
+
+def load_leg_records(legs_dir: str | Path) -> dict[str, dict[str, str]]:
+    """leg key (`<os>-<python-version>`) -> {started, outcome} from per-leg artifacts.
+
+    Each matrix leg uploads `os-leg-<leg>-started` when its runner starts and
+    `os-leg-<leg>-outcome` with the pytest step outcome when it finishes. Job
+    outputs of a matrix job only keep the last leg that finished, so they can
+    hide a failed leg behind a later passing one; these files cannot.
+    """
+    records: dict[str, dict[str, str]] = {}
+    root = Path(legs_dir)
+    if not root.is_dir():
+        return records
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.suffix not in (".started", ".outcome"):
+            continue
+        leg = p.name[: -len(p.suffix)]
+        rec = records.setdefault(leg, {"started": "", "outcome": ""})
+        if p.suffix == ".started":
+            rec["started"] = "true"
+        else:
+            outcome = ""
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("outcome="):
+                    outcome = line.split("=", 1)[1].strip()
+            rec["outcome"] = outcome or "unknown"
+    return records
+
+
+def judge_os_legs(
+    needs: dict[str, dict[str, object]],
+    legs: dict[str, dict[str, str]],
+    python_versions: list[str],
+    *,
+    defer_unavailable: bool = True,
+) -> tuple[list[str], list[str], list[tuple[str, str, str]]]:
+    """Judge each matrix leg on its own record.
+
+    - A leg that started and whose pytest outcome is not success is an error.
+    - A leg that started but recorded no outcome is an error (it died mid-run).
+    - A leg that never started is deferred only when defer_unavailable is true.
+    - A job that is not success while every expected leg passed is an error.
+    """
+    errors: list[str] = []
+    notices: list[str] = []
+    rows: list[tuple[str, str, str]] = []
+
+    sel = needs.get("select") or {}
+    sel_res = str(sel.get("result") or "")
+    if sel_res and sel_res != "success":
+        errors.append(f"select job did not succeed: {sel_res}")
+
+    for job in OS_JOB_NAMES:
+        if job not in needs:
+            continue
+        info = needs.get(job) or {}
+        res = str(info.get("result") or "")
+        if res == "skipped":
+            rows.append((job, "skipped", "0 OS-relevant tests selected or disabled"))
+            continue
+        prefix = OS_LEG_PREFIX[job]
+        expected = [f"{prefix}-{v}" for v in python_versions]
+        # legs recorded under this OS that were not expected still count.
+        extra = sorted(k for k in legs if k.startswith(prefix + "-") and k not in expected)
+        failed = False
+        unstarted: list[str] = []
+        for leg in expected + extra:
+            rec = legs.get(leg)
+            started = bool(rec) and parse_bool(rec.get("started") or "", default=False)
+            outcome = (rec or {}).get("outcome", "")
+            if started and outcome == "success":
+                rows.append((leg, "passed", "leg started and pytest passed"))
+            elif started:
+                failed = True
+                msg = f"{leg}: leg started and pytest did not pass (outcome={outcome or 'none recorded'})"
+                errors.append(msg)
+                rows.append((leg, "failed", msg))
+            elif outcome:
+                failed = True
+                msg = f"{leg}: leg recorded outcome={outcome} without a start marker"
+                errors.append(msg)
+                rows.append((leg, "failed", msg))
+            else:
+                unstarted.append(leg)
+        if failed:
+            continue
+        if unstarted:
+            names = ", ".join(unstarted)
+            if defer_unavailable:
+                msg = f"{job}: leg(s) never started ({names}; result={res or 'unknown'}); deferred to off-peak OS schedule"
+                notices.append(msg)
+                rows.append((job, "deferred", f"never started: {names}"))
+            else:
+                msg = f"{job}: leg(s) never started ({names}; result={res or 'unknown'}) and defer_unavailable=false"
+                errors.append(msg)
+                rows.append((job, "failed", msg))
+            continue
+        if res != "success":
+            msg = f"{job}: every leg passed but the job finished with result={res}"
+            errors.append(msg)
+            rows.append((job, "failed", msg))
+        else:
+            rows.append((job, "passed", "every matrix leg started and passed"))
+    return errors, notices, rows
+
+
 def write_judge_summary(rows: list[tuple[str, str, str]], summary_path: str) -> None:
     if not summary_path:
         return
@@ -379,7 +504,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::error::invalid NEEDS_JSON: {exc}")
             return 1
         defer = parse_bool(os.environ.get("DEFER_UNAVAILABLE"), default=True)
-        errors, notices, rows = judge_os_jobs(needs, defer_unavailable=defer)
+        legs_dir = (os.environ.get("LEGS_DIR") or "").strip()
+        if legs_dir:
+            errors, notices, rows = judge_os_legs(
+                needs,
+                load_leg_records(legs_dir),
+                expected_python_versions(os.environ.get("PYTHON_VERSIONS")),
+                defer_unavailable=defer,
+            )
+        else:
+            errors, notices, rows = judge_os_jobs(needs, defer_unavailable=defer)
         write_judge_summary(rows, os.environ.get("GITHUB_STEP_SUMMARY", ""))
         for n in notices:
             print(f"::notice::{n}")

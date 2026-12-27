@@ -14,8 +14,11 @@ jobs that must run for this commit. Every job in ci.yml runs only when it
 is in the plan.
 
   - PR title/body edits (EVENT_NAME=pull_request, EVENT_ACTION=edited):
-    plans ONLY pr_text (or cfg["pr_edit_jobs"]), never rerunning code or
-    workflow checks.
+    plan the same jobs as any other pull_request run for this commit, so
+    ci_gate still requires every applicable job to have passed on this SHA.
+    Jobs that already passed on the same v2 input hash are skipped by
+    reuse-pass and proven again by the judge; a job that failed is never
+    turned green by a title or body edit.
   - Manual workflow_dispatch with DISPATCH_SUITE=<job|all>: plans the
     requested suite directly (so any suite, especially OS-specific suites,
     can be run manually).
@@ -47,7 +50,7 @@ ci/gate.toml keys (all optional):
     always = ["job", ...]            # planned on every event (except PR body edits)
     flagged = ["job", ...]           # planned when its select flag is true
     event_jobs.pull_request = [...]  # planned when EVENT_NAME is that event
-    pr_edit_jobs = ["pr_text"]       # planned on pull_request action=edited
+    pr_edit_jobs = [...]             # ignored: a PR edit plans the normal jobs
     flag_events.<job>.only = [...]   # flag true and EVENT_NAME in the list
     flag_events.<job>.not = [...]    # flag true and EVENT_NAME not in the list
     into_main = [...]                # planned only when the target is main
@@ -129,13 +132,6 @@ def is_release_tag(env: dict[str, str]) -> bool:
         return False
     ref = (env.get("PUSH_REF") or env.get("GITHUB_REF", "")).strip()
     return ref.startswith("refs/tags/v")
-
-
-def _is_pr_edit(env: dict[str, str]) -> bool:
-    return (
-        env.get("EVENT_NAME", "") == "pull_request"
-        and (env.get("EVENT_ACTION") or env.get("PR_ACTION") or "").strip() == "edited"
-    )
 
 
 def select_for_changes(
@@ -229,17 +225,21 @@ def select_for_changes(
                 fallback_reason = f"test selector failed ({exc}); falling back to full pytest"
                 selected_tests = []
             else:
-                combined = sorted(set(picked) | mapped_tests)
-                if not combined:
+                if not picked:
+                    # mapped tests do not cover the changed code files.
                     pytest_mode = "full"
                     fallback_reason = "code bucket touched with 0 selected tests; falling back to full pytest"
                     selected_tests = []
                 else:
                     pytest_mode = "selected"
-                    selected_tests = combined
+                    selected_tests = sorted(set(picked) | mapped_tests)
         else:
-            pytest_mode = "selected"
-            selected_tests = sorted(mapped_tests)
+            # No code-test selector ran (the CLI select never passes one), so
+            # nothing proves which tests cover the changed code. Mapped tests
+            # from [path_map] cover only their own files, never the code change.
+            pytest_mode = "full"
+            fallback_reason = "code bucket touched and no code-test selector ran; falling back to full pytest"
+            selected_tests = []
     elif edited_test_files:
         flags[fallback_job] = "true"
         pytest_mode = "selected"
@@ -270,13 +270,9 @@ def select_for_changes(
 def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
     event = env.get("EVENT_NAME", "")
 
-    # PR title/body edits only rerun PR text checks, never code/workflow checks.
-    if _is_pr_edit(env):
-        edit_jobs = cfg.get("pr_edit_jobs")
-        if edit_jobs is not None:
-            return sorted(set(edit_jobs))
-        pr_jobs = set((cfg.get("event_jobs") or {}).get("pull_request", ()))
-        return ["pr_text"] if "pr_text" in pr_jobs else []
+    # A PR title/body edit keeps the normal plan for this commit. Narrowing it
+    # to pr_text would let ci_gate go green while a code job on this SHA failed
+    # or never ran. Unchanged jobs are skipped only through proven reuse.
 
     # Manual workflow_dispatch suite override (e.g. running a single OS suite on demand).
     suite = (env.get("DISPATCH_SUITE") or "").strip()

@@ -220,15 +220,19 @@ planner and reuse gate in three places:
 2. `ci/test-select.toml`: declare the job's trigger globs (`[[rule]]`) and
    input-hash globs (`[job_inputs]`), plus any `[path_map]` overrides
    (for example mapping `.github/workflows/release.yml` to its workflow unit
-   test so workflow edits run only that test without invalidating `pytest`).
+   test so a change to only that file runs only that test).
 3. `.github/workflows/ci.yml`: add the job guarded by
    `contains(fromJSON(needs.select.outputs.plan || '[]'), '<job>')` and list
    it in `ci_gate.needs`.
 
-PR title and body edits (`pull_request` action `edited`) plan only
-`pr_text`. Zero-test safety ensures that if a code bucket is touched and the
-test selector returns zero tests or errors, `gate_plan.py` falls back to
-full `pytest` rather than passing on zero tests.
+PR title and body edits (`pull_request` action `edited`) plan the same
+jobs as any other run for that commit, so `ci_gate` still requires every
+applicable job to have passed on that SHA. Jobs that already passed on the
+same v2 input hash are skipped by `reuse-pass` and proven again by the gate.
+Zero-test safety ensures that if a code bucket is touched and no code-test
+selector ran, or the selector returns zero tests or errors, `gate_plan.py`
+falls back to full `pytest` rather than passing on zero tests or on only the
+tests mapped by `[path_map]` for other changed files.
 
 ## OS tests, runner deferral, and manual runs
 
@@ -245,8 +249,8 @@ to `0.4.10`).
   notice and defers that OS check to the off-peak nightly schedule instead
   of blocking merges. A real test failure on a runner that did start always
   fails `os_gate` red.
-- Every passing OS job — including manual `workflow_dispatch` and off-peak
-  `schedule` runs — records a v2 `reuse-key` fingerprint so follow-up PR,
+- Every passing OS job, including manual `workflow_dispatch` and off-peak
+  `schedule` runs, records a v2 `reuse-key` fingerprint so follow-up PR,
   `merge_group`, fold, and push runs skip it automatically.
 - Any test suite, and especially Windows, macOS, or Linux ARM64 OS suites,
   can be run manually via `workflow_dispatch` on `ci.yml` (`suite`,

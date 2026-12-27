@@ -48,10 +48,14 @@ class TestReusePassV2InputHash(unittest.TestCase):
             h_py_ql_1 = rp.input_hash(d, "codeql_python")
             h_act_ql_1 = rp.input_hash(d, "codeql_actions")
 
-            # Edit release.yml and docs -> pytest and codeql_python hashes stay identical, codeql_actions changes
-            (d / ".github" / "workflows" / "release.yml").write_text("name: release v2\n", encoding="utf-8")
+            # edit docs -> pytest and codeql_python hashes stay identical
             (d / "docs" / "guide.md").write_text("# Guide updated\n", encoding="utf-8")
             self.assertEqual(rp.input_hash(d, "pytest"), h_pytest_1)
+            self.assertEqual(rp.input_hash(d, "codeql_python"), h_py_ql_1)
+
+            # edit release.yml -> default pytest inputs include workflows, so pytest changes too
+            (d / ".github" / "workflows" / "release.yml").write_text("name: release v2\n", encoding="utf-8")
+            self.assertNotEqual(rp.input_hash(d, "pytest"), h_pytest_1)
             self.assertEqual(rp.input_hash(d, "codeql_python"), h_py_ql_1)
             self.assertNotEqual(rp.input_hash(d, "codeql_actions"), h_act_ql_1)
 
@@ -165,11 +169,11 @@ class TestGatePlanScopedSelection(unittest.TestCase):
             "into_main": ["pytest_windows", "validator"],
             "event_jobs": {"pull_request": ["pr_text"]},
         }
-        # PR body edit -> pr_text only
-        self.assertEqual(
-            gp.plan({"pytest": "true"}, {"EVENT_NAME": "pull_request", "EVENT_ACTION": "edited", "PR_BASE_REF": "release/0.5.0"}, cfg),
-            ["pr_text"],
-        )
+        # PR body edit -> the same plan as the synchronize run for that commit
+        edited = {"EVENT_NAME": "pull_request", "EVENT_ACTION": "edited", "PR_BASE_REF": "release/0.5.0"}
+        synced = {"EVENT_NAME": "pull_request", "EVENT_ACTION": "synchronize", "PR_BASE_REF": "release/0.5.0"}
+        self.assertEqual(gp.plan({"pytest": "true"}, edited, cfg), gp.plan({"pytest": "true"}, synced, cfg))
+        self.assertIn("pytest", gp.plan({"pytest": "true"}, edited, cfg))
         # PR onto release/* -> includes pytest_windows
         rel_plan = gp.plan({"pytest": "true"}, {"EVENT_NAME": "pull_request", "PR_BASE_REF": "release/0.5.0"}, cfg)
         self.assertIn("pytest_windows", rel_plan)

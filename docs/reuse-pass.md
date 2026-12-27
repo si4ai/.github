@@ -24,9 +24,12 @@ Pass `input-hash: "true"` (or `--input-hash`) to key reuse by
 | py | the exact Python version the job runs |
 | scope | `selected`, `full`, or `mapped` |
 
-Why per-job input hashing matters: editing `.github/workflows/release.yml` or
-a doc changes the whole git tree, but leaves `pytest` and `codeql_python`
-input hashes unchanged so they reuse their earlier pass. Keying on `scope`
+Why per-job input hashing matters: editing a doc changes the whole git tree,
+but leaves `pytest` and `codeql_python` input hashes unchanged so they reuse
+their earlier pass. The default `pytest` inputs include `tools/**`,
+`.github/workflows/**`, `.github/actions/**`, `workflow-templates/**`, and
+`tools/ci-lock/**`, so a tool, workflow, action, or lock change runs pytest
+again. Keying on `scope`
 ensures a `selected` pass on a feature PR never satisfies a `full` fold or
 matrix check, and a Python 3.12 pass never masks 3.13 or Windows.
 
@@ -55,7 +58,7 @@ cache or an artifact a job wrote:
 - for v1 keys, the earlier event must be `pull_request`, `merge_group`, or
   `push` in the caller workflow;
 - for v2 keys, the earlier event may be `pull_request`, `merge_group`,
-  `push`, `workflow_dispatch`, or `schedule` — so manual runs and off-peak
+  `push`, `workflow_dispatch`, or `schedule`, so manual runs and off-peak
   scheduled OS runs (Windows, macOS, Linux ARM64) record their v2 fingerprint
   on success and let follow-up PR, restarted `merge_group`, fold, and push
   runs skip that unchanged test automatically;

@@ -234,12 +234,18 @@ def default_job_inputs(root: Path) -> dict[str, list[str]]:
     """Built-in per-job input globs when ci/test-select.toml does not override a job."""
     pkg = detect_package_globs(root)
     return {
-        "pytest": [*pkg, "tests/**", "pyproject.toml", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
-        "pytest_full": [*pkg, "tests/**", "pyproject.toml", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
-        "pytest_windows": [*pkg, "tests/**", "pyproject.toml", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
-        "pytest_macos": [*pkg, "tests/**", "pyproject.toml", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
-        "pytest_linux_arm64": [*pkg, "tests/**", "pyproject.toml", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
-        "pytest_os": [*pkg, "tests/**", "pyproject.toml", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
+        "pytest": [*pkg, "tests/**", "pyproject.toml", "tools/**", ".github/workflows/**", ".github/actions/**",
+             "workflow-templates/**", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
+        "pytest_full": [*pkg, "tests/**", "pyproject.toml", "tools/**", ".github/workflows/**", ".github/actions/**",
+             "workflow-templates/**", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
+        "pytest_windows": [*pkg, "tests/**", "pyproject.toml", "tools/**", ".github/workflows/**", ".github/actions/**",
+             "workflow-templates/**", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
+        "pytest_macos": [*pkg, "tests/**", "pyproject.toml", "tools/**", ".github/workflows/**", ".github/actions/**",
+             "workflow-templates/**", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
+        "pytest_linux_arm64": [*pkg, "tests/**", "pyproject.toml", "tools/**", ".github/workflows/**", ".github/actions/**",
+             "workflow-templates/**", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
+        "pytest_os": [*pkg, "tests/**", "pyproject.toml", "tools/**", ".github/workflows/**", ".github/actions/**",
+             "workflow-templates/**", "tools/ci-lock/**", "ci/test-select.toml", "conftest.py"],
         "codeql_python": [*pkg, "pyproject.toml"],
         "codeql_actions": [".github/workflows/**"],
         "actionlint": [".github/workflows/**"],
@@ -557,6 +563,142 @@ def verify(fetch: Callable[[str], object], repo: str, run: dict, key: str, workf
     return ""
 
 
+OS_REUSE_JOBS: dict[str, tuple[str, str]] = {
+    # job -> (os name prefix recorded by that runner, architecture or "")
+    "pytest_windows": ("Windows", ""),
+    "pytest_macos": ("macOS", ""),
+    "pytest_linux_arm64": ("Linux", "ARM64"),
+}
+DEFAULT_OS_PYTHON_VERSIONS = ("3.10", "3.13")
+
+
+def os_python_versions(env: dict[str, str]) -> list[str]:
+    raw = (env.get("REUSE_OS_PYTHON_VERSIONS") or "").strip()
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        data = None
+    if isinstance(data, list):
+        out = [str(v).strip() for v in data if str(v).strip()]
+        if out:
+            return out
+    return list(DEFAULT_OS_PYTHON_VERSIONS)
+
+
+def leg_job_name(name: str) -> str:
+    """The called job part of a check run name: `caller / job (m)` -> `job (m)`."""
+    return (name or "").rsplit(" / ", 1)[-1].strip()
+
+
+def is_os_leg(name: str, job: str) -> bool:
+    leg = leg_job_name(name)
+    return leg == job or (leg.startswith(job + " (") and leg.endswith(")"))
+
+
+def leg_python(name: str) -> str:
+    leg = leg_job_name(name)
+    if "(" not in leg or not leg.endswith(")"):
+        return ""
+    inside = leg[leg.index("(") + 1:-1]
+    return inside.split(",")[-1].strip()
+
+
+def parse_v2_key(key: str) -> dict[str, str]:
+    if not is_v2_key(key):
+        return {}
+    out: dict[str, str] = {}
+    for part in key[len(KEY_PREFIX_V2):].split():
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k] = v
+    return out
+
+
+def recorded_v2_key(job_json: dict, job: str) -> str:
+    for st in job_json.get("steps") or []:
+        name = str(st.get("name") or "")
+        parts = parse_v2_key(name)
+        if parts.get("job") == job and st.get("conclusion") == "success":
+            return name
+    return ""
+
+
+def _py_matches(recorded: str, version: str) -> bool:
+    recorded = (recorded or "").strip()
+    version = (version or "").strip()
+    return bool(recorded) and bool(version) and (recorded == version or recorded.startswith(version + "."))
+
+
+def find_os_job(
+    fetch: Callable[[str], object],
+    repo: str,
+    pool: list[dict],
+    job: str,
+    digest: str,
+    scope_mode: str,
+    versions: list[str],
+    workflow: str,
+    seen: dict[str, dict],
+) -> tuple[dict | None, str]:
+    """(one passing leg check run, '') when every expected matrix leg of an OS
+    job passed with this input hash, scope, and OS; else (None, why).
+
+    The lookup runs on Linux, so it cannot rebuild the OS runner's key from its
+    own environment. It reads the v2 key each leg recorded and compares the
+    input hash, scope, OS, and Python version. A leg whose conclusion was
+    masked by continue-on-error still counts only when it recorded its key,
+    which happens only after pytest succeeded.
+    """
+    os_prefix, arch = OS_REUSE_JOBS[job]
+    legs = [r for r in pool if is_os_leg(str(r.get("name") or ""), job)]
+    if not legs:
+        return None, "no earlier run of this OS job"
+    first: dict | None = None
+    for version in versions:
+        rows = []
+        for r in legs:
+            if r.get("status") != "completed" or (r.get("conclusion") or "") not in CONCLUSIVE:
+                continue
+            named = leg_python(str(r.get("name") or ""))
+            if named and not _py_matches(named, version) and named != version:
+                continue
+            rows.append(r)
+        if not rows:
+            return None, "no earlier conclusive leg for Python %s" % version
+        run = max(rows, key=lambda r: (r.get("completed_at") or "", int(r.get("id") or 0)))
+        if run.get("conclusion") != "success":
+            return None, "newest conclusive leg for Python %s is %s" % (version, run.get("conclusion"))
+        m = DETAILS.search(run.get("details_url") or "")
+        if not m:
+            return None, "leg check run has no workflow job link"
+        run_id, job_id = m.group(1), m.group(2)
+        if run_id not in seen:
+            seen[run_id] = fetch(f"/repos/{repo}/actions/runs/{run_id}")
+        wr = seen[run_id]
+        if (wr.get("repository") or {}).get("full_name") != repo or \
+                (wr.get("head_repository") or {}).get("full_name") != repo:
+            return None, "earlier run is not from this repository's own branch"
+        if wr.get("event") not in V2_RECORD_EVENTS:
+            return None, "earlier run event is %s" % wr.get("event")
+        job_json = fetch(f"/repos/{repo}/actions/jobs/{job_id}")
+        key = recorded_v2_key(job_json, job)
+        if not key:
+            return None, "leg for Python %s recorded no passing v2 key" % version
+        parts = parse_v2_key(key)
+        if parts.get("input") != digest:
+            return None, "leg for Python %s recorded a different input hash" % version
+        if parts.get("scope") != scope_mode:
+            return None, "leg for Python %s recorded scope %s, not %s" % (version, parts.get("scope"), scope_mode)
+        os_part = parts.get("os", "")
+        if not os_part.startswith(os_prefix) or (arch and not os_part.endswith(arch)):
+            return None, "leg for Python %s ran on %s, not %s" % (version, os_part, job)
+        if not _py_matches(parts.get("py", ""), version):
+            return None, "leg recorded Python %s, not %s" % (parts.get("py"), version)
+        if first is None:
+            first = run
+    return first, ""
+
+
 def find(
     fetch: Callable[[str], object],
     repo: str,
@@ -581,6 +723,17 @@ def find(
     for job in jobs:
         if not keys.get(job):
             why[job] = "no usable key (a fingerprint part is empty)"
+            continue
+        if v2_mode and job in OS_REUSE_JOBS:
+            parts = parse_v2_key(keys[job])
+            run, bad = find_os_job(
+                fetch, repo, pool, job, parts.get("input", ""),
+                parts.get("scope", ""), os_python_versions(os.environ), workflow, seen,
+            )
+            if run is None:
+                why[job] = bad
+            else:
+                out[job] = run
             continue
         run = newest_conclusive(pool, job)
         if run is None:
