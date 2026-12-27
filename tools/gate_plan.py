@@ -4,6 +4,7 @@ The code is shared; each caller keeps only its job lists in ci/gate.toml
 (read from --root, default the current directory). A caller's CI checks
 this repo out at its pin and runs:
 
+    python3 .si4ai-github/tools/gate_plan.py select   # compute flags & pytest_mode from changed paths
     python3 .si4ai-github/tools/gate_plan.py plan     # in the select job
     python3 .si4ai-github/tools/gate_plan.py judge    # in the ci_gate job
 
@@ -11,6 +12,13 @@ plan: turns the path-selected flags (env SELECTED, a JSON object of
 job -> "true") plus the fixed event rules in ci/gate.toml into the list of
 jobs that must run for this commit. Every job in ci.yml runs only when it
 is in the plan.
+
+  - PR title/body edits (EVENT_NAME=pull_request, EVENT_ACTION=edited):
+    plans ONLY pr_text (or cfg["pr_edit_jobs"]), never rerunning code or
+    workflow checks.
+  - Manual workflow_dispatch with DISPATCH_SUITE=<job|all>: plans the
+    requested suite directly (so any suite, especially OS-specific suites,
+    can be run manually).
 
 judge: runs in the ci_gate job (needs: every job, if: always()). It is
 red unless select succeeded, every planned job is success, and every job
@@ -27,32 +35,24 @@ other-fingerprint run, or a newer failure keeps the job not passed. A
 skipped planned job with no reuse evidence is red, as before. The judge
 reads, all optional (without REUSED it makes no API call):
 
-    REUSED       needs.<reuse>.outputs.passed  (job -> link, "" = ran)
-    REUSE_KEYS   needs.<reuse>.outputs.keys    (job -> fingerprint key)
-    REUSE_JOB    the reuse job's name in needs (default "reuse")
-    REUSE_WORKFLOW, REUSE_NEVER_BASE           as given to reuse-pass
+    REUSED            needs.<reuse>.outputs.passed  (job -> link, "" = ran)
+    REUSE_KEYS        needs.<reuse>.outputs.keys    (job -> fingerprint key)
+    REUSE_JOB         the reuse job's name in needs (default "reuse")
+    REUSE_WORKFLOW, REUSE_NEVER_BASE, REUSE_SCOPE_MODE   as given to reuse-pass
     GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA, PR_NUMBER, EVENT_NAME,
-    PR_BASE_REF, PR_HEAD_REPO                  as reuse-pass reads them
-
-The ci_gate job then needs actions: read, checks: read and
-pull-requests: read. Only a job whose needs key is its check run name (a
-job with no matrix) can be reused.
+    PR_BASE_REF, PR_HEAD_REF, PR_HEAD_REPO               as reuse-pass reads them
 
 ci/gate.toml keys (all optional):
 
-    always = ["job", ...]            # planned on every event
+    always = ["job", ...]            # planned on every event (except PR body edits)
     flagged = ["job", ...]           # planned when its select flag is true
     event_jobs.pull_request = [...]  # planned when EVENT_NAME is that event
+    pr_edit_jobs = ["pr_text"]       # planned on pull_request action=edited
     flag_events.<job>.only = [...]   # flag true and EVENT_NAME in the list
     flag_events.<job>.not = [...]    # flag true and EVENT_NAME not in the list
-    into_main = [...]                # planned only when the target is main: a pull
-                                     # request onto main (PR_BASE_REF, else
-                                     # GITHUB_BASE_REF), a merge group onto main
-                                     # (MQ_BASE_REF, else the queue's GITHUB_REF),
-                                     # or a push to main (PUSH_REF, else GITHUB_REF)
-    tag = [...]                      # planned on a push of a v* tag (PUSH_REF, else
-                                     # GITHUB_REF): release.yml calls ci.yml at the
-                                     # tag, so the full suites run again before publish
+    into_main = [...]                # planned only when the target is main
+    into_release = [...]             # planned when the target is release/*
+    tag = [...]                      # planned on a push of a v* tag (legacy)
     [fold]                           # job(s) planned on a fold, or on its flag
     job = "validator_checks"         # one job, or jobs = ["a", "b"], or both
     flag = "config_tamper"
@@ -72,13 +72,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reuse_pass as rp  # noqa: E402
 
 CONFIG_REL = "ci/gate.toml"
+SELECT_CONFIG_REL = "ci/test-select.toml"
 MAIN = "main"
+RELEASE_PREFIX = "release/"
 QUEUE_PREFIX = "gh-readonly-queue/"
+WORKFLOW_GLOBS = (".github/workflows/**", ".github/actions/**", "workflow-templates/**")
 
 
 def load_config(root: Path) -> dict:
     """The caller's ci/gate.toml; a missing file is an empty config, a bad one raises."""
     path = root / CONFIG_REL
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    return tomllib.loads(raw.decode("utf-8"))
+
+
+def load_select_config(root: Path) -> dict:
+    """The caller's ci/test-select.toml; a missing file is an empty config, a bad one raises."""
+    path = root / SELECT_CONFIG_REL
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -118,9 +131,159 @@ def is_release_tag(env: dict[str, str]) -> bool:
     return ref.startswith("refs/tags/v")
 
 
+def _is_pr_edit(env: dict[str, str]) -> bool:
+    return (
+        env.get("EVENT_NAME", "") == "pull_request"
+        and (env.get("EVENT_ACTION") or env.get("PR_ACTION") or "").strip() == "edited"
+    )
+
+
+def select_for_changes(
+    changed_files: list[str],
+    root: Path,
+    *,
+    test_selector: Callable[[list[str]], list[str]] | None = None,
+) -> dict:
+    """Map changed repo-relative paths to flags, mapped/selected tests, and pytest_mode.
+
+    Supports declarative [path_map], [code_buckets], [job_inputs], and [[rule]]
+    tables in ci/test-select.toml. Enforces zero-test safety: if a code bucket
+    is touched and test_selector returns 0 tests (or raises), pytest_mode falls
+    back to 'full' instead of passing on 0 tests.
+    """
+    sel_cfg = load_select_config(root)
+    job_inputs = rp.load_job_inputs(root)
+    files = sorted({f.strip().removeprefix("./") for f in changed_files if f and f.strip()})
+
+    flags: dict[str, str] = {}
+
+    # 1. Explicit [[rule]] entries from ci/test-select.toml
+    for rule in sel_cfg.get("rule") or []:
+        if not isinstance(rule, dict):
+            continue
+        r_paths = rule.get("paths") or []
+        r_jobs = rule.get("jobs") or []
+        for f in files:
+            if any(rp.match_glob(f, g) for g in r_paths):
+                for j in r_jobs:
+                    flags[j] = "true"
+
+    # 2. Declarative [path_map]: specific file glob -> specific test file(s)
+    mapped_tests: set[str] = set()
+    path_map = sel_cfg.get("path_map") or {}
+    if isinstance(path_map, dict):
+        for pat, targets in path_map.items():
+            if not isinstance(pat, str) or not isinstance(targets, list):
+                continue
+            if any(rp.match_glob(f, pat) for f in files):
+                for t in targets:
+                    if isinstance(t, str) and t.strip():
+                        mapped_tests.add(t.strip())
+
+    # 3. Narrow per-job input buckets (split CodeQL, actionlint, pack, custom jobs)
+    for job_name, globs in job_inputs.items():
+        if job_name in ("hygiene", "pytest", "pytest_full", "pytest_windows", "pytest_macos", "pytest_linux_arm64", "pytest_os"):
+            continue
+        if globs and any(rp.match_glob(f, g) for f in files for g in globs):
+            flags[job_name] = "true"
+        elif job_name not in flags:
+            flags[job_name] = "false"
+
+    codeql_langs: list[str] = []
+    if flags.get("codeql_python") == "true":
+        codeql_langs.append("python")
+    if flags.get("codeql_actions") == "true":
+        codeql_langs.append("actions")
+    if codeql_langs:
+        flags["codeql"] = "true"
+    elif "codeql" not in flags:
+        flags["codeql"] = "false"
+
+    # 4. Code buckets + zero-test safety
+    cb_cfg = sel_cfg.get("code_buckets") or {}
+    cb_paths = cb_cfg.get("paths") if isinstance(cb_cfg, dict) and isinstance(cb_cfg.get("paths"), list) else None
+    if cb_paths is None:
+        cb_paths = [*rp.detect_package_globs(root), "pyproject.toml", "tools/ci-lock/**"]
+    fallback_job = (cb_cfg.get("fallback_job") if isinstance(cb_cfg, dict) else None) or "pytest"
+
+    code_bucket_touched = any(rp.match_glob(f, g) for f in files for g in cb_paths)
+    edited_test_files = [
+        f for f in files
+        if (rp.match_glob(f, "tests/**/*.py") or f == "conftest.py") and f.endswith(".py")
+    ]
+    workflow_touched = any(rp.match_glob(f, g) for f in files for g in WORKFLOW_GLOBS)
+    workflow_only = bool(files) and all(any(rp.match_glob(f, g) for g in WORKFLOW_GLOBS) for f in files)
+    docs_only = bool(files) and not code_bucket_touched and not edited_test_files and not workflow_touched and not mapped_tests
+
+    pytest_mode = "none"
+    selected_tests: list[str] = []
+    fallback_reason = ""
+
+    if code_bucket_touched:
+        flags[fallback_job] = "true"
+        if test_selector is not None:
+            try:
+                picked = [t for t in (test_selector(files) or []) if isinstance(t, str) and t.strip()]
+            except Exception as exc:  # noqa: BLE001 - fail closed to full pytest
+                pytest_mode = "full"
+                fallback_reason = f"test selector failed ({exc}); falling back to full pytest"
+                selected_tests = []
+            else:
+                combined = sorted(set(picked) | mapped_tests)
+                if not combined:
+                    pytest_mode = "full"
+                    fallback_reason = "code bucket touched with 0 selected tests; falling back to full pytest"
+                    selected_tests = []
+                else:
+                    pytest_mode = "selected"
+                    selected_tests = combined
+        else:
+            pytest_mode = "selected"
+            selected_tests = sorted(mapped_tests)
+    elif edited_test_files:
+        flags[fallback_job] = "true"
+        pytest_mode = "selected"
+        selected_tests = sorted(set(edited_test_files) | mapped_tests)
+    elif mapped_tests:
+        flags[fallback_job] = "true"
+        pytest_mode = "mapped"
+        selected_tests = sorted(mapped_tests)
+    else:
+        if fallback_job not in flags:
+            flags[fallback_job] = "false"
+        pytest_mode = "none"
+        selected_tests = []
+
+    return {
+        "flags": flags,
+        "mapped_tests": sorted(mapped_tests),
+        "selected_tests": selected_tests,
+        "pytest_mode": pytest_mode,
+        "pytest_fallback_reason": fallback_reason,
+        "code_bucket_touched": code_bucket_touched,
+        "workflow_only": workflow_only,
+        "docs_only": docs_only,
+        "codeql_languages": codeql_langs,
+    }
+
+
 def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
-    on = {k for k, v in flags.items() if str(v).lower() == "true"}
     event = env.get("EVENT_NAME", "")
+
+    # PR title/body edits only rerun PR text checks, never code/workflow checks.
+    if _is_pr_edit(env):
+        edit_jobs = cfg.get("pr_edit_jobs")
+        if edit_jobs is not None:
+            return sorted(set(edit_jobs))
+        pr_jobs = set((cfg.get("event_jobs") or {}).get("pull_request", ()))
+        return ["pr_text"] if "pr_text" in pr_jobs else []
+
+    # Manual workflow_dispatch suite override (e.g. running a single OS suite on demand).
+    suite = (env.get("DISPATCH_SUITE") or "").strip()
+    if event == "workflow_dispatch" and suite and suite not in ("auto", "all"):
+        return sorted({s.strip() for s in suite.split(",") if s.strip()})
+
+    on = {k for k, v in flags.items() if str(v).lower() == "true"}
     jobs = set(cfg.get("always", ()))
     jobs |= {j for j in cfg.get("flagged", ()) if j in on}
     for job, rule in (cfg.get("flag_events") or {}).items():
@@ -130,8 +293,11 @@ def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
         if (only is None or event in only) and (never is None or event not in never):
             jobs.add(job)
     jobs |= set((cfg.get("event_jobs") or {}).get(event, ()))
-    if target_branch(env) == MAIN:
+    target = target_branch(env)
+    if target == MAIN:
         jobs |= set(cfg.get("into_main", ()))
+    if target.startswith(RELEASE_PREFIX):
+        jobs |= set(cfg.get("into_release", ()))
     if is_release_tag(env):
         jobs |= set(cfg.get("tag", ()))
     fold = cfg.get("fold")
@@ -164,8 +330,8 @@ def verify_reuse(
 
     A planned job that is skipped counts only when reuse-pass linked it and a
     fresh lookup finds that same run: the newest conclusive result for the job
-    on this pull request's tree, a success, with the job's key. Fails closed:
-    any error refuses every claim."""
+    on this pull request's tree (or matching v2 input hash), a success, with the
+    job's key. Fails closed: any error refuses every claim."""
     raw = (env.get("REUSED") or "").strip()
     skipped = [j for j in (planned or []) if ((needs.get(j) or {}).get("result")) == "skipped"]
     if not raw or not skipped:
@@ -184,7 +350,8 @@ def verify_reuse(
     got = (needs.get(reuse_job) or {}).get("result")
     if got != "success":
         return set(), [f"{reuse_job} is {got}, so no reuse skip counts as passed"]
-    no = rp.refusal(env, env.get("REUSE_NEVER_BASE") or "main")
+    scope_mode = (env.get("REUSE_SCOPE_MODE") or "").strip()
+    no = rp.refusal(env, env.get("REUSE_NEVER_BASE") or "main", scope_mode=scope_mode)
     if no:
         return set(), [f"{no}, so no reuse skip counts as passed"]
     probs = []
@@ -246,6 +413,16 @@ def judge(needs: dict, planned: list[str] | None, reused: set[str] | frozenset[s
     return probs
 
 
+def _write_outputs(pairs: list[tuple[str, str]]) -> None:
+    out = os.environ.get("GITHUB_OUTPUT", "")
+    for name, value in pairs:
+        line = f"{name}={value}"
+        print(line)
+        if out:
+            with open(out, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(line + "\n")
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     root = Path(".")
@@ -254,19 +431,28 @@ def main(argv: list[str]) -> int:
         try:
             root = Path(args[i + 1])
         except IndexError:
-            print("usage: gate_plan.py [--root DIR] plan|judge", file=sys.stderr)
+            print("usage: gate_plan.py [--root DIR] select|plan|judge", file=sys.stderr)
             return 2
         del args[i:i + 2]
     cmd = args[0] if args else ""
+    if cmd == "select":
+        raw_changed = os.environ.get("CHANGED_FILES", "")
+        changed = [p for p in args[1:] if not p.startswith("--")]
+        if not changed and raw_changed:
+            changed = [line.strip() for line in raw_changed.splitlines() if line.strip()]
+        res = select_for_changes(changed, root)
+        _write_outputs([
+            ("selected", json.dumps(res["flags"], sort_keys=True, separators=(",", ":"))),
+            ("pytest_mode", res["pytest_mode"]),
+            ("selected_tests", json.dumps(res["selected_tests"], separators=(",", ":"))),
+            ("mapped_tests", json.dumps(res["mapped_tests"], separators=(",", ":"))),
+            ("codeql_languages", json.dumps(res["codeql_languages"], separators=(",", ":"))),
+        ])
+        return 0
     if cmd == "plan":
         flags = json.loads(os.environ.get("SELECTED") or "{}")
         jobs = plan(flags, dict(os.environ), load_config(root))
-        line = "plan=" + json.dumps(jobs, separators=(",", ":"))
-        print(line)
-        out = os.environ.get("GITHUB_OUTPUT", "")
-        if out:
-            with open(out, "a", encoding="utf-8", newline="\n") as fh:
-                fh.write(line + "\n")
+        _write_outputs([("plan", json.dumps(jobs, separators=(",", ":")))])
         return 0
     if cmd == "judge":
         needs = json.loads(os.environ.get("NEEDS") or "{}")
@@ -285,7 +471,7 @@ def main(argv: list[str]) -> int:
             print("::error::" + p)
         print("ci_gate:", "RED" if probs else "GREEN")
         return 1 if probs else 0
-    print("usage: gate_plan.py [--root DIR] plan|judge", file=sys.stderr)
+    print("usage: gate_plan.py [--root DIR] select|plan|judge", file=sys.stderr)
     return 2
 
 

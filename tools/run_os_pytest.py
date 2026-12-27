@@ -268,6 +268,97 @@ def run_pytest(
     return int(proc.returncode)
 
 
+
+OS_JOB_NAMES: tuple[str, ...] = ("pytest_windows", "pytest_macos", "pytest_linux_arm64")
+
+
+def judge_os_jobs(
+    needs: dict[str, dict[str, object]],
+    *,
+    defer_unavailable: bool = True,
+) -> tuple[list[str], list[str], list[tuple[str, str, str]]]:
+    """Judge OS runner jobs, distinguishing runner-unavailable from real test failures.
+
+    Returns (errors, notices, rows) where each row is (job, status, detail).
+    - If a runner started (outputs.started == 'true') and pytest failed, it is
+      ALWAYS an error (never deferred).
+    - If a runner never started (queue timeout / runner unavailable before
+      mark_started ran) and defer_unavailable is True, emit a notice and defer
+      to the off-peak schedule without failing the gate.
+    - If defer_unavailable is False (off-peak nightly or strict manual run),
+      runner unavailability is an error so it is surfaced loudly.
+    """
+    errors: list[str] = []
+    notices: list[str] = []
+    rows: list[tuple[str, str, str]] = []
+
+    sel = needs.get("select") or {}
+    sel_res = str(sel.get("result") or "")
+    if sel_res and sel_res != "success":
+        errors.append(f"select job did not succeed: {sel_res}")
+
+    for job in OS_JOB_NAMES:
+        if job not in needs:
+            continue
+        info = needs.get(job) or {}
+        res = str(info.get("result") or "")
+        outputs = info.get("outputs") if isinstance(info.get("outputs"), dict) else {}
+        started = parse_bool(str(outputs.get("started") or ""), default=False)
+        test_outcome = str(outputs.get("test_outcome") or "").strip()
+
+        if res == "skipped":
+            rows.append((job, "skipped", "0 OS-relevant tests selected or disabled"))
+            continue
+        if started and test_outcome == "success" and res == "success":
+            rows.append((job, "passed", "runner started and pytest passed"))
+            continue
+        if started and test_outcome and test_outcome != "success":
+            msg = f"{job}: runner started and pytest failed (outcome={test_outcome})"
+            errors.append(msg)
+            rows.append((job, "failed", msg))
+            continue
+        if not started:
+            if defer_unavailable:
+                msg = (
+                    f"{job}: runner unavailable or timed out before start "
+                    f"(result={res or 'unknown'}); deferred to off-peak OS schedule"
+                )
+                notices.append(msg)
+                rows.append((job, "deferred", "runner unavailable -> deferred to off-peak"))
+            else:
+                msg = (
+                    f"{job}: runner unavailable or did not start "
+                    f"(result={res or 'unknown'}) and defer_unavailable=false"
+                )
+                errors.append(msg)
+                rows.append((job, "failed", msg))
+            continue
+        if res != "success":
+            msg = f"{job}: job finished with result={res}"
+            errors.append(msg)
+            rows.append((job, "failed", msg))
+        else:
+            rows.append((job, "passed", "runner started and succeeded"))
+
+    return errors, notices, rows
+
+
+def write_judge_summary(rows: list[tuple[str, str, str]], summary_path: str) -> None:
+    if not summary_path:
+        return
+    lines = [
+        "### OS pytest gate",
+        "",
+        "| job | status | detail |",
+        "| :--- | :--- | :--- |",
+    ]
+    for job, status, detail in rows:
+        lines.append(f"| `{job}` | `{status}` | {detail} |")
+    lines.append("")
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="shared os pytest selector and runner")
     group = parser.add_mutually_exclusive_group(required=True)
@@ -278,6 +369,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo = Path(args.repo).resolve()
 
+    if args.judge:
+        raw_needs = os.environ.get("NEEDS_JSON") or "{}"
+        try:
+            needs = json.loads(raw_needs)
+            if not isinstance(needs, dict):
+                raise ValueError("NEEDS_JSON must be a JSON object")
+        except ValueError as exc:
+            print(f"::error::invalid NEEDS_JSON: {exc}")
+            return 1
+        defer = parse_bool(os.environ.get("DEFER_UNAVAILABLE"), default=True)
+        errors, notices, rows = judge_os_jobs(needs, defer_unavailable=defer)
+        write_judge_summary(rows, os.environ.get("GITHUB_STEP_SUMMARY", ""))
+        for n in notices:
+            print(f"::notice::{n}")
+        for e in errors:
+            print(f"::error::{e}")
+        print("os_gate:", "RED" if errors else "GREEN")
+        return 1 if errors else 0
     if args.select:
         results = select_targets(repo)
         for target, info in results.items():

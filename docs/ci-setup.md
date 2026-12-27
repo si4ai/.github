@@ -204,12 +204,62 @@ is not copied to other repos and this page does not describe the gate
 steps. md2xarticle still runs its older gate that waits for the jobs
 (`ci_gate.py --wait`).
 
+## Repo-specific suites and common checks
+
+Every repo inherits the common checks from `workflow-templates/ci.yml`
+(`select`, `reuse`, `pytest`, `pytest_windows`, split `codeql_python` and
+`codeql_actions`, `pack`, `hygiene`, `hidden_code`, `pr_text`,
+`actionlint`, `validator`, and `ci_gate`).
+
+Repos with their own custom suites (such as `the-mill` MySQL `sql_book` or
+SPIN `protocol_conformance`, `repo-context-optimizer` `readme_ledger` and
+`config_tamper`, or `md2xarticle` `offline`) plug them into the same
+planner and reuse gate in three places:
+
+1. `ci/gate.toml`: register the job under `flagged` (or `[fold]`).
+2. `ci/test-select.toml`: declare the job's trigger globs (`[[rule]]`) and
+   input-hash globs (`[job_inputs]`), plus any `[path_map]` overrides
+   (for example mapping `.github/workflows/release.yml` to its workflow unit
+   test so workflow edits run only that test without invalidating `pytest`).
+3. `.github/workflows/ci.yml`: add the job guarded by
+   `contains(fromJSON(needs.select.outputs.plan || '[]'), '<job>')` and list
+   it in `ci_gate.needs`.
+
+PR title and body edits (`pull_request` action `edited`) plan only
+`pr_text`. Zero-test safety ensures that if a code bucket is touched and the
+test selector returns zero tests or errors, `gate_plan.py` falls back to
+full `pytest` rather than passing on zero tests.
+
+## OS tests, runner deferral, and manual runs
+
+The shared `.github/workflows/pytest_os.yml` covers all three OS runners:
+`pytest_windows` (`windows-latest`), `pytest_macos` (`macos-latest`), and
+`pytest_linux_arm64` (`ubuntu-24.04-arm`), using `rco tests --os` (pinned
+to `0.4.10`).
+
+- Targeted `pytest_windows` runs on `release/*` PRs (`into_release`) as
+  well as folds into `main` (`into_main`).
+- Every OS runner job tries to run on the PR or fold first. If a runner
+  cannot be acquired before the job starts (queue stall or runner
+  unavailable) and `defer_unavailable: true` is set, `os_gate` logs a
+  notice and defers that OS check to the off-peak nightly schedule instead
+  of blocking merges. A real test failure on a runner that did start always
+  fails `os_gate` red.
+- Every passing OS job — including manual `workflow_dispatch` and off-peak
+  `schedule` runs — records a v2 `reuse-key` fingerprint so follow-up PR,
+  `merge_group`, fold, and push runs skip it automatically.
+- Any test suite, and especially Windows, macOS, or Linux ARM64 OS suites,
+  can be run manually via `workflow_dispatch` on `ci.yml` (`suite`,
+  `os_scope`, `python_versions`) or `pytest-os.yml` (`os`, `scope`,
+  `python_versions`, `defer_unavailable`).
+
 ## What each repo runs
 
-| Repo | Path-selected jobs | rco tests | Windows on `main` | Validator pass |
-| :--- | :--- | :--- | :--- | :--- |
-| the-mill | yes | no (its selector picks whole suites, run once per change) | `pytest_windows` (on `release/0.8.20`, folds into `main` next) | the `validator` status, `main` ruleset |
-| repo-context-optimizer | yes | yes | `pytest_windows` | the `validator` status, `main` ruleset |
-| md2xarticle | yes | yes | `pytest` and `package` Windows cells | the `grok-bot` desk, not a required check |
-| si4ai/.github | yes | no | `fixtures_windows` | none (PRs into `main` merge on green CI; `main` ruleset `28240770` requires `fixtures` and `ci_gate`) |
-| grokbot-wake-relay | being added | no | being added | none (no ruleset) |
+| Repo | Path-selected jobs | `rco tests` | OS tests | Repo-specific suites | Validator pass |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `the-mill` | yes | selector picks suites | `pytest_windows` + off-peak `macos-check` | `pytest_sql` / `sql_book`, `protocol_select` (SPIN), `mill_cli_smoke` | `validator` status, `main` ruleset |
+| `repo-context-optimizer` | yes | yes | `pytest_os` (Windows + off-peak `macos-check`) | `readme_ledger`, `config_tamper`, `protocol_select` | `validator` status, `main` ruleset |
+| `hybrid-classifier` | migrating to template | yes | `pytest_os` + off-peak `macos-check` | classifier accuracy and protocol checks | `validator` status |
+| `agent-efficiency-dashboard` | migrating to template | yes | `pytest_os` + off-peak `macos-check` | CLI smoke checks | none (no ruleset yet) |
+| `md2xarticle` | yes | yes | `pytest_windows`, `package_windows`, off-peak macOS | `offline` | `validator_pass` |
+| `si4ai/.github` | yes | no | `fixtures_windows` | workflow and policy fixture suite | none (merges on green CI) |

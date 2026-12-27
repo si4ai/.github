@@ -9,22 +9,38 @@ no copy.
 ## The fingerprint
 
 A job records its fingerprint in the name of one step, which the jobs API
-shows. A later run recomputes it and skips only on an exact match:
+shows. A later run recomputes it and skips only on an exact match.
+
+### Per-job input hash (v2, recommended)
+
+Pass `input-hash: "true"` (or `--input-hash`) to key reuse by
+`(job, input_hash, os, py_version, scope_mode)`:
 
 | Part | Where it comes from |
 | --- | --- |
 | job | the job name, as its check run is named |
+| input | sha256 over the names and bytes of tracked files matching the job's globs in `ci/test-select.toml` `[job_inputs]` (or built-in defaults) |
 | os | the runner OS and architecture |
-| image | the runner image name and version |
-| py | the exact Python the job runs |
-| tree | the tree of the tested checkout (for a pull request, GitHub's merge of head and base) |
-| wf | the blob sha of the workflow file |
-| lock | a hash of the lock or constraints files |
-| base | the pull request base sha (which tests were selected), or `none` on `merge_group` / `push` |
+| py | the exact Python version the job runs |
+| scope | `selected`, `full`, or `mapped` |
 
-Any code change changes the tree, so a changed file always runs fresh. An
-empty part (a self-hosted runner with no image version) makes no key, and the
-job runs.
+Why per-job input hashing matters: editing `.github/workflows/release.yml` or
+a doc changes the whole git tree, but leaves `pytest` and `codeql_python`
+input hashes unchanged so they reuse their earlier pass. Keying on `scope`
+ensures a `selected` pass on a feature PR never satisfies a `full` fold or
+matrix check, and a Python 3.12 pass never masks 3.13 or Windows.
+
+Built-in `[job_inputs]` defaults cover `pytest`, `pytest_windows`,
+`pytest_macos`, `pytest_linux_arm64`, `codeql_python`, `codeql_actions`,
+`pack`, and `actionlint`. Repo-specific jobs (such as `sql_book`,
+`protocol_conformance`, `readme_ledger`, or `offline`) declare their own
+input globs under `[job_inputs]` in `ci/test-select.toml`.
+
+### Whole-tree fingerprint (v1, legacy)
+
+Callers that have not yet opted into `input-hash: "true"` keep the original
+v1 key: `job`, `os`, `image`, `py`, whole git `tree`, workflow `wf`,
+`lock`, and `base`. Any file change invalidates every v1 job.
 
 ## The earlier run is read back through the API
 
@@ -35,26 +51,29 @@ cache or an artifact a job wrote:
   timed_out decide; cancelled, skipped and unfinished runs are ignored, so a
   newer failure overrides an older pass and a newer cancelled run does not hide it);
 - its workflow run is in this repository, from this repository's own branch
-  (not a fork), with event `pull_request`, `merge_group` or `push` (never `pull_request_target`), in the
-  caller workflow;
+  (not a fork), never `pull_request_target`;
+- for v1 keys, the earlier event must be `pull_request`, `merge_group`, or
+  `push` in the caller workflow;
+- for v2 keys, the earlier event may be `pull_request`, `merge_group`,
+  `push`, `workflow_dispatch`, or `schedule` — so manual runs and off-peak
+  scheduled OS runs (Windows, macOS, Linux ARM64) record their v2 fingerprint
+  on success and let follow-up PR, restarted `merge_group`, fold, and push
+  runs skip that unchanged test automatically;
 - the job concluded success and its step list has the recorded key with
   conclusion success.
 
-Where it looks: on a pull request, the head commit and the pull request's other
-commits that have the head's tree; on `merge_group` and `push` (including `v*`
-release tags, where no `PR_NUMBER` exists), the head commit plus recent same-repo
-workflow runs whose `head_commit.tree_id` matches the fingerprint tree. The API
-has no global index from a tree to commits, so a pass outside those candidates
-is not found and the job runs (the safe side).
-
 ## Never skips
 
-`workflow_dispatch`, `pull_request_target`, `schedule`, a pull request onto
-the `never-base` branch (default `main`, so a fold PR onto main runs every
-job fresh), and a pull request from a fork. Once `merge_group` passes on a
-tree, `push` to `main` and `push` of a `v*` tag on that exact same tree can
-reuse the passing heavy jobs without rerunning them. The policy decides before
-any API call.
+A run never skips DURING `workflow_dispatch`, `schedule`,
+`pull_request_target`, a non-fold pull request onto `never-base` (default
+`main`), or a pull request from a fork. Manual and off-peak scheduled runs
+always execute fresh and record their v2 fingerprint when they pass.
+
+A release fold PR into `main` (`release/* -> main`) may reuse an earlier v2
+pass only when `scope_mode == "full"` matches a passed `scope=full` run for
+the exact same `(job, input_hash, os, py_version)`. A restarted or re-queued
+`merge_group` and a `push` to `main` reuse matching passes automatically.
+The policy decides before any API call.
 
 ## Errors are red
 
@@ -74,18 +93,21 @@ leaves the heavy jobs skipped and the required wrapper checks red.
       pull-requests: read
     outputs:
       passed: ${{ steps.reuse.outputs.passed }}
+      keys: ${{ steps.reuse.outputs.keys }}
     steps:
       - id: reuse
         uses: si4ai/.github/.github/actions/reuse-pass@<full sha>
         with:
-          jobs: pytest_a pytest_b
+          jobs: pytest codeql_python codeql_actions pack
           python-version: "3.12"
+          input-hash: "true"
+          scope-mode: ${{ needs.select.outputs.scope_mode }}
 ```
 
 The heavy job adds `needs: reuse` and
-`if: fromJSON(needs.reuse.outputs.passed).pytest_a == ''`, records its key
-after checkout and setup-python with `reuse-key`, and the required check
-(a small wrapper job) accepts `skipped` only when the output holds a link.
+`if: fromJSON(needs.reuse.outputs.passed).pytest == ''`, records its key
+after checkout and setup-python with `reuse-key` (`input-hash: "true"`),
+and `ci_gate` verifies every claimed reuse skip through the API.
 
 ## The shared gate proves a reused skip again
 

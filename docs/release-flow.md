@@ -6,6 +6,35 @@ on the whole branch before it folds into `main`. Pair with
 [validator-pass.md](validator-pass.md) for the validator status check.
 Tag, publish and install stay in each repo's own ship docs.
 
+## End-to-end pipeline diagram
+
+```mermaid
+flowchart TD
+    PR[PR opened or synced] --> SELECT[select: gate_plan.py select + plan]
+    PR_EDIT[PR title or body edited] --> PR_TEXT_ONLY[pr_text only]
+    SELECT --> REUSE[reuse-pass v2: job, input_hash, os, py, scope_mode]
+    REUSE -->|hit on same input hash| GATE[ci_gate: verifies plan and reuse via API]
+    REUSE -->|miss| COMMON[Common scoped checks: pytest, split codeql_python / codeql_actions, pack, hygiene, hidden_code, pr_text, actionlint]
+    REUSE -->|miss| CUSTOM[Repo-specific suites: sql_book, SPIN protocol_conformance, readme_ledger, offline]
+    SELECT -->|release/* PR or fold into main| OS[pytest_os: windows-latest, macos-latest, ubuntu-24.04-arm via rco 0.4.10]
+    OS -->|runner started and passed| OS_FP[Record v2 reuse-key fingerprint]
+    OS_FP --> GATE
+    OS -->|runner started and failed| OS_RED[os_gate fails red]
+    OS -->|runner unavailable before start| OS_DEFER[os_gate notice: defer to off-peak schedule]
+    OS_DEFER --> GATE
+    OFFPEAK[Off-peak schedule or manual workflow_dispatch] --> OS
+    COMMON --> GATE
+    CUSTOM --> GATE
+    GATE --> VAL[Validator Pass + validator_carry across doc or bump commits]
+    VAL --> MQ[Merge queue or fold release/X.Y.Z into main]
+    MQ --> TAG[Tag vX.Y.Z on passed main]
+    TAG --> REL[release_build.yml: ci_check=passed proves ci_gate passed, zero test reruns]
+    REL --> PASSGATE[release_pass_gate.yml: proves Validator Pass]
+    PASSGATE --> PYPI[publish-pypi: PyPI Trusted Publishing]
+    PYPI --> INSTALL[Host installs: aws-mill, box, Omen + canonical skill copies]
+    INSTALL --> CLOSE[Gardener remeasure or Release closes shipped cards]
+```
+
 ## Name the release first
 
 Before any work starts, name the release it will go in. Create that
@@ -98,6 +127,21 @@ branch fold, with the validator Pass on that fold. A fold that carries
 only this workflow is workflow-only: no version bump and no PyPI
 publish follows it. `pytest_macos` is already out of the blocking
 `ci/gate.toml` plans.
+
+### Runner-unavailable deferral and manual OS runs
+
+All three OS runners in `pytest_os.yml` (`windows-latest`, `macos-latest`,
+and `ubuntu-24.04-arm`) try to run when selected, but a runner-queue stall
+never blocks merges: when `defer_unavailable: true` is set and a runner
+cannot be acquired before the job starts, `os_gate` skips with a notice so
+the off-peak nightly schedule catches it. Real test failures on a runner that
+did start always fail `os_gate` red.
+
+Any suite — especially Windows, macOS, or Linux ARM64 — can also be triggered
+manually via `workflow_dispatch`. Every passing manual or off-peak OS run
+records a v2 `reuse-key` fingerprint so follow-up PR, `merge_group`, fold,
+and push runs skip that unchanged test automatically.
+
 
 ## The CI gate must not hold a runner
 
@@ -267,8 +311,9 @@ shape. Only the test jobs differ, listed in each repo's `ci/gate.toml`.
   Rulesets require `ci_gate` (and `validator` on `main`), not each job.
 - **Into main only.** `into_main` jobs (Windows and the full suites) are
   planned only for a pull request, queue entry or push onto `main`.
-- **Release tag.** `tag` jobs are planned on a push of a `v*` tag, so the
-  full suites run again when `release.yml` calls `ci.yml` at the tag.
+- **Release tag.** `release.yml` no longer calls `ci.yml` at the tag:
+  `release_build.yml` proves `ci_gate` already passed on this tree
+  (`ci_check: passed`) and reruns zero tests before PyPI publish.
 - **Reuse skip.** A skipped planned job counts only with evidence: the
   caller passes the `reuse-pass` outputs `passed` and `keys` to the judge
   as [reuse-pass.md](reuse-pass.md) shows. A bare skip is red.

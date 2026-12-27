@@ -1,19 +1,20 @@
 # Shared CodeQL code scanning (free on public repos), called by si4ai
-# public repos. Port of the-mill's .github/workflows/codeql.yml: the same
-# analyze job, matrix and pinned actions, with the languages and the
-# config file as inputs. See docs/codeql.md.
+# public repos. Supports split python / actions analysis so workflow edits
+# do not rerun Python CodeQL, code edits do not rerun Actions CodeQL, and
+# docs-only edits run neither (languages: '[]' skips cleanly). See docs/codeql.md.
 #
-# The caller sets the triggers (push to main, pull_request, merge_group if
-# analyze is required, a weekly schedule) and grants contents: read and
-# security-events: write. A repo with its own queries keeps them in its
-# tree and passes config-file, as the-mill does.
+# Callers can either:
+#   - call codeql.yml twice as separate jobs (codeql_python with
+#     languages: '["python"]' and codeql_actions with languages: '["actions"]'),
+#     each gated by its own input hash / select flag; or
+#   - pass languages: ${{ needs.select.outputs.codeql_languages }} (including '[]').
 name: codeql
 
 on:
   workflow_call:
     inputs:
       languages:
-        description: 'JSON list of CodeQL languages, for example ["python", "actions"]'
+        description: 'JSON list of CodeQL languages, for example ["python"], ["actions"], ["python", "actions"], or []'
         type: string
         required: false
         default: '["python", "actions"]'
@@ -22,12 +23,26 @@ on:
         type: string
         required: false
         default: ""
+      run_python:
+        description: "Allow Python CodeQL when 'python' is in languages"
+        type: boolean
+        required: false
+        default: true
+      run_actions:
+        description: "Allow Actions CodeQL when 'actions' is in languages"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   analyze:
+    if: >-
+      inputs.languages != '' && inputs.languages != '[]' &&
+      ((inputs.run_python && contains(fromJSON(inputs.languages), 'python')) ||
+       (inputs.run_actions && contains(fromJSON(inputs.languages), 'actions')))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -41,11 +56,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - if: (matrix.language == 'python' && inputs.run_python) || (matrix.language == 'actions' && inputs.run_actions)
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           config-file: ${{ inputs.config-file }}
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - if: (matrix.language == 'python' && inputs.run_python) || (matrix.language == 'actions' && inputs.run_actions)
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
