@@ -382,11 +382,31 @@ publish job inside `release_build.yml` would present
 of the caller's job, so `job_workflow_ref` stays the repo's
 `release.yml`.
 
+**No test reruns at the tag.** By default (`ci_check: passed`),
+`release_build.yml` does not run tests. Before it builds, it runs
+`tools/release_ci_passed.py`, which proves that the required `ci_gate`
+check already passed on the tagged commit's git tree: the fold into
+`main`, its merge-queue run, or the push to `main`. The tree is the code
+fingerprint the `reuse-pass` gates key on ([reuse-pass.md](reuse-pass.md)),
+so a squash, rebase or merge commit with the same tree counts. Only
+`ci_gate` runs from `merge_group` or `push` events of this repository's own
+branches count, and the newest conclusive one must be a success. When no
+such pass is found, or the newest one failed, the build fails with the
+reason and runs no tests. A rate limit or API error fails red with its
+reset time. The wheel and sdist build, `twine check`, the repo's dist and
+smoke checks, and trusted publishing are unchanged. `ci_check: rerun`
+restores the old behavior of running the caller's `test_command`.
+
+The `release.yml` template for new repos has no `ci` job that calls
+`ci.yml` at the tag, so a new repo gets this default. A repo that moves
+over drops its `ci` call at the tag the same way, and grants the `build`
+call `actions: read` and `checks: read` for the lookup.
+
 A repo moves over with one PR onto its release branch that replaces the
 `build`/`verify` job with a call to `release_build.yml` and the
 `publish_pypi` steps with the `publish-pypi` action, both pinned to one
-si4ai/.github commit sha. The `ci` job, its permissions and secrets, and
-the `pass_gate` call stay as they are. Check the move with a
+si4ai/.github commit sha, and removes the `ci` job that reruns `ci.yml`
+at the tag. The `pass_gate` call stays as it is. Check the move with a
 `workflow_dispatch` dry run from `main` before the next tag.
 
 ## Gardener PR remeasure comment

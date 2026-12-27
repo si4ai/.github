@@ -1,5 +1,9 @@
-# Shared release build and verify, called from each product's release.yml
-# after it has rerun its own ci.yml at the tag. One copy of the steps the
+# Shared release build and verify, called from each product's release.yml.
+# Tests are not rerun at the tag: on a v* tag push (and on a
+# workflow_dispatch dry run) tools/release_ci_passed.py proves that ci_gate
+# already passed on this git tree, the same tree fingerprint the reuse-pass
+# gates key on (docs/reuse-pass.md). When it did not, the build fails and no
+# test runs. A caller's test_command runs only when ci_check is rerun. One copy of the steps the
 # five pypi repos repeat today: the tagged commit is on main (the-mill also
 # allows a pre-release tag on its release branch), a workflow_dispatch dry
 # run is from main, install, tests, build (or download the dist that ci
@@ -76,6 +80,11 @@ on:
         type: string
         required: false
         default: ""
+      ci_check:
+        description: "passed (default): prove ci_gate already passed on this tree and run no tests; rerun: run test_command"
+        type: string
+        required: false
+        default: passed
       build_command:
         type: string
         required: false
@@ -114,6 +123,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: read
 
 jobs:
   build:
@@ -121,6 +132,8 @@ jobs:
     timeout-minutes: ${{ inputs.timeout_minutes }}
     permissions:
       contents: read
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,8 +215,35 @@ jobs:
         env:
           MILL_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
         run: ${{ inputs.install_command }}
+      - name: Refuse an unknown ci_check
+        if: inputs.ci_check != 'passed' && inputs.ci_check != 'rerun'
+        shell: bash
+        env:
+          CI_CHECK: ${{ inputs.ci_check }}
+        run: |
+          echo "release_build: unknown ci_check $CI_CHECK"
+          exit 2
+      # The fingerprint check: ci_gate must already have passed on this tree.
+      # The tools come from this workflow's own commit.
+      - name: Check out the shared fingerprint tools
+        if: inputs.ci_check == 'passed'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-release-tools
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: ci_gate already passed on this tree
+        id: ci_passed
+        if: inputs.ci_check == 'passed'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python3 .si4ai-release-tools/tools/release_ci_passed.py
       - name: Tests
-        if: inputs.test_command != ''
+        if: inputs.test_command != '' && inputs.ci_check == 'rerun'
         shell: bash
         run: ${{ inputs.test_command }}
       - name: download the dist ci built
