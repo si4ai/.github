@@ -1,0 +1,416 @@
+# Reusable change-scoped CI template for si4ai Python repos.
+# Replace <PINNED_SHA>, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
+# Works with or without GitHub merge queues (repos without rulesets simply skip
+# merge_group triggers).
+#
+# Common checks inherited by every repo:
+#   select, reuse, pytest, pytest_windows (with off-peak runner deferral),
+#   codeql_python, codeql_actions, pack, hygiene, hidden_code, pr_text,
+#   actionlint, validator (into main), ci_gate.
+#
+# Repo-specific suites (e.g. sql_book, protocol_conformance/SPIN,
+# readme_ledger, offline):
+#   1. Register the job in ci/gate.toml (under flagged, or [fold]).
+#   2. Declare its path globs in ci/test-select.toml ([[rule]] and [job_inputs]).
+#   3. Add the job below guarded by contains(fromJSON(needs.select.outputs.plan || '[]'), '<job>')
+#      and add '<job>' to ci_gate.needs.
+#
+# Validator Pass carryover (docs/validator-carry.md):
+#   Add a small validator_carry.yml workflow calling si4ai/.github validator_carry.yml
+#   so a Validator Pass on a release branch carries over automatically across
+#   doc/changelog/version-only commits without re-running Validator.
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test suite to run manually (auto, all, or any job name such as pytest_windows, pytest_macos, pytest_linux_arm64, pytest)"
+        type: choice
+        required: false
+        default: auto
+        options:
+          - auto
+          - all
+          - pytest
+          - pytest_windows
+          - pytest_macos
+          - pytest_linux_arm64
+          - codeql_python
+          - codeql_actions
+          - pack
+          - hygiene
+      os_scope:
+        description: "OS test scope when running OS suites manually"
+        type: choice
+        required: false
+        default: selected
+        options:
+          - selected
+          - full
+      python_versions:
+        description: "JSON array of Python versions for manual OS runs"
+        type: string
+        required: false
+        default: '["3.10", "3.13"]'
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      pytest_mode: ${{ steps.sel.outputs.pytest_mode }}
+      selected_tests: ${{ steps.sel.outputs.selected_tests }}
+      scope_mode: ${{ steps.scope.outputs.scope_mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: si4ai/.github
+          ref: <PINNED_SHA>
+          path: .si4ai-github
+          persist-credentials: false
+      - name: Determine changed files and select flags
+        id: sel
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+        run: |
+          set -euo pipefail
+          BASE=""
+          HEAD="HEAD"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            BASE="$PR_BASE"; HEAD="$PR_HEAD"
+          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MQ_BASE" ]; then
+            BASE="$MQ_BASE"; HEAD="$MQ_HEAD"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            BASE="$PUSH_BEFORE"; HEAD="$PUSH_AFTER"
+          fi
+          if [ -n "$BASE" ]; then
+            CHANGED_FILES="$(git diff --name-only --no-renames "$BASE...$HEAD" || true)"
+          else
+            CHANGED_FILES="$(git ls-files)"
+          fi
+          export CHANGED_FILES
+          python3 .si4ai-github/tools/gate_plan.py select
+      - name: Compute scope mode
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PYTEST_MODE: ${{ steps.sel.outputs.pytest_mode }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] || ([ "$EVENT_NAME" = "pull_request" ] && [ "$PR_BASE_REF" = "main" ] && [[ "$PR_HEAD_REF" == release/* ]]); then
+            echo "scope_mode=full" >> "$GITHUB_OUTPUT"
+          elif [ "$PYTEST_MODE" = "mapped" ]; then
+            echo "scope_mode=mapped" >> "$GITHUB_OUTPUT"
+          elif [ "$PYTEST_MODE" = "full" ]; then
+            echo "scope_mode=full" >> "$GITHUB_OUTPUT"
+          else
+            echo "scope_mode=selected" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Plan jobs
+        id: plan
+        shell: bash
+        env:
+          SELECTED: ${{ steps.sel.outputs.selected }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          DISPATCH_SUITE: ${{ inputs.suite }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          GITHUB_REF: ${{ github.ref }}
+        run: python3 .si4ai-github/tools/gate_plan.py plan
+
+  reuse:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'reuse')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      passed: ${{ steps.reuse.outputs.passed }}
+      keys: ${{ steps.reuse.outputs.keys }}
+    steps:
+      - id: reuse
+        uses: si4ai/.github/.github/actions/reuse-pass@<PINNED_SHA>
+        with:
+          jobs: "pytest codeql_python codeql_actions pack pytest_windows pytest_macos pytest_linux_arm64"
+          python-version: "3.12"
+          input-hash: "true"
+          scope-mode: ${{ needs.select.outputs.scope_mode }}
+
+  pytest:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install and run pytest
+        id: run_pytest
+        shell: bash
+        env:
+          PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
+          SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
+        run: |
+          set -euo pipefail
+          pip install -e ".[dev]"
+          if [ "$PYTEST_MODE" = "mapped" ] || [ "$PYTEST_MODE" = "selected" ]; then
+            python3 - <<'PY'
+          import json, os, subprocess, sys
+          tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
+          cmd = [sys.executable, "-m", "pytest", "-q"] + (tests if tests else [])
+          sys.exit(subprocess.call(cmd))
+          PY
+          else
+            python3 -m pytest -q
+          fi
+      - id: reuse_key
+        if: steps.run_pytest.outcome == 'success'
+        uses: si4ai/.github/.github/actions/reuse-key@<PINNED_SHA>
+        with:
+          job: pytest
+          input-hash: "true"
+          scope-mode: ${{ needs.select.outputs.scope_mode }}
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.run_pytest.outcome == 'success' && steps.reuse_key.outputs.key != ''
+        run: "true"
+
+  # Targeted Windows pytest on release/* PRs and folds into main.
+  # If a runner cannot be acquired before start, defer_unavailable: true skips
+  # with a notice so the off-peak schedule catches it; real test failures on a
+  # started runner always fail red.
+  pytest_windows:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == '')
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
+    with:
+      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
+      force_full: ${{ inputs.os_scope == 'full' }}
+      run_windows: true
+      run_macos: false
+      run_linux_arm64: false
+      defer_unavailable: true
+
+  # Optional manual macOS and Linux ARM64 runs (off-peak nightly stays in pytest-os.yml).
+  pytest_macos:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_macos') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_macos == '')
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
+    with:
+      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
+      force_full: ${{ inputs.os_scope == 'full' }}
+      run_windows: false
+      run_macos: true
+      run_linux_arm64: false
+      defer_unavailable: true
+
+  pytest_linux_arm64:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_linux_arm64') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_linux_arm64 == '')
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
+    with:
+      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
+      force_full: ${{ inputs.os_scope == 'full' }}
+      run_windows: false
+      run_macos: false
+      run_linux_arm64: true
+      defer_unavailable: true
+
+  codeql_python:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_python') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').codeql_python == '')
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@<PINNED_SHA>
+    with:
+      languages: '["python"]'
+
+  codeql_actions:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_actions') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').codeql_actions == '')
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@<PINNED_SHA>
+    with:
+      languages: '["actions"]'
+
+  pack:
+    needs: [select, reuse]
+    if: >-
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pack') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pack == '')
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pack.yml@<PINNED_SHA>
+    with:
+      dist_name: <DIST_NAME>
+      cli: <CLI_NAME>
+      packages: <PKG_NAME>
+
+  hygiene:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'hygiene')
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/hygiene.yml@<PINNED_SHA>
+    with:
+      strict: true
+
+  hidden_code:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'hidden_code')
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/hidden_code.yml@<PINNED_SHA>
+
+  pr_text:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/pr_text.yml@<PINNED_SHA>
+
+  actionlint:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'actionlint')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v actionlint >/dev/null 2>&1; then
+            actionlint
+          else
+            echo "::notice::actionlint not installed on runner; skipping"
+          fi
+
+  validator:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: si4ai/.github/.github/workflows/validator.yml@<PINNED_SHA>
+
+  # Add repo-specific jobs here (e.g. sql_book, protocol_conformance,
+  # readme_ledger, offline), guarded by:
+  #   if: contains(fromJSON(needs.select.outputs.plan || '[]'), '<job>')
+  # and add '<job>' to ci_gate.needs below.
+
+  ci_gate:
+    needs:
+      - select
+      - reuse
+      - pytest
+      - pytest_windows
+      - pytest_macos
+      - pytest_linux_arm64
+      - codeql_python
+      - codeql_actions
+      - pack
+      - hygiene
+      - hidden_code
+      - pr_text
+      - actionlint
+      - validator
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: si4ai/.github
+          ref: <PINNED_SHA>
+          path: .si4ai-github
+          persist-credentials: false
+      - name: Judge the plan
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.select.outputs.plan }}
+          REUSED: ${{ needs.reuse.outputs.passed }}
+          REUSE_KEYS: ${{ needs.reuse.outputs.keys }}
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: python3 .si4ai-github/tools/gate_plan.py judge
