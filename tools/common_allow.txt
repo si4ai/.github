@@ -29,10 +29,10 @@ apache
 api
 apply
 archive
-artifact  # check_hygiene
+artifact  # check_hygiene: CI build/packaging term
 assert
 async
-auditor  # check_hygiene
+auditor  # check_hygiene: si4ai desk role
 auth
 aws
 base
@@ -42,15 +42,15 @@ between
 body
 book
 both
-boxwatch  # check_hygiene
-branch  # check_hygiene
+boxwatch  # check_hygiene: si4ai desk role
+branch  # check_hygiene: git/vcs term
 bridge
 brief
 briefed
 briefings
 briefs
 build
-builder  # check_hygiene
+builder  # check_hygiene: si4ai desk role
 bump
 but
 by
@@ -69,7 +69,7 @@ children
 claim
 claims
 class
-classifier  # check_hygiene
+classifier  # check_hygiene: ML/hc domain term
 clean
 client
 clip
@@ -80,7 +80,7 @@ cold
 column
 columns
 command
-commit  # check_hygiene
+commit  # check_hygiene: git/vcs term
 commits
 compare
 concurrency
@@ -100,7 +100,7 @@ csharp
 css
 cursor
 cut
-daemon  # check_hygiene
+daemon  # check_hygiene: system service term
 data
 db
 default
@@ -156,7 +156,7 @@ full
 function
 functions
 garden
-gardener  # check_hygiene
+gardener  # check_hygiene: si4ai desk role
 gemfile
 get
 git
@@ -165,7 +165,7 @@ given
 glance
 go
 golang
-governor  # check_hygiene
+governor  # check_hygiene: si4ai control/policy term
 graph
 graphs
 group
@@ -179,7 +179,7 @@ how
 however
 http
 https
-hygiene  # check_hygiene
+hygiene  # check_hygiene: si4ai check name
 install
 into
 issue
@@ -193,7 +193,7 @@ join
 json
 keep
 key
-keyring  # check_hygiene
+keyring  # check_hygiene: credential store term
 kotlin
 label
 labels
@@ -207,9 +207,9 @@ least
 left
 letter
 letters
-liaison  # check_hygiene
+liaison  # check_hygiene: si4ai desk role
 like
-lineage  # check_hygiene
+lineage  # check_hygiene: data/artifact provenance term
 linux
 list
 load
@@ -221,11 +221,11 @@ loops
 mail
 main
 make
-manifest  # check_hygiene
+manifest  # check_hygiene: package/export metadata term
 mark
 markdown
 measure
-merge  # check_hygiene
+merge  # check_hygiene: git/vcs term
 message
 messages
 mill
@@ -286,29 +286,29 @@ poll
 port
 power
 powershell
-preflight  # check_hygiene
+preflight  # check_hygiene: release/validator phase name
 print
 private
 project
 projects
-protocol  # check_hygiene
-protocols  # check_hygiene
+protocol  # check_hygiene: mill/SPIN protocol term
+protocols  # check_hygiene: mill/SPIN protocol term
 public
 pull
 push
-pytest  # check_hygiene
+pytest  # check_hygiene: Python test runner name
 python
 query
 rakefile
 read
 readme
 ready
-reaper  # check_hygiene
+reaper  # check_hygiene: process/worker cleanup term
 record
 records
 refuse
 regression
-release  # check_hygiene
+release  # check_hygiene: si4ai desk role and workflow term
 render
 reply
 report
@@ -325,7 +325,7 @@ review
 rewrite
 right
 role
-rollout  # check_hygiene
+rollout  # check_hygiene: deployment/CI phase term
 room
 rooms
 root
@@ -346,7 +346,7 @@ send
 session
 set
 several
-shadow  # check_hygiene
+shadow  # check_hygiene: shadow-mode classifier term
 shell
 ship
 shipper
@@ -376,7 +376,7 @@ tags
 take
 target
 task
-telemetry  # check_hygiene
+telemetry  # check_hygiene: metrics/logging term
 test
 tests
 text
@@ -408,13 +408,13 @@ true
 try
 type
 typescript
-typesetter  # check_hygiene
+typesetter  # check_hygiene: si4ai desk role
 under
 unable
 unit
 unix
-unmodeled  # check_hygiene
-unmodelled  # check_hygiene
+unmodeled  # check_hygiene: SPIN/protocol check term
+unmodelled  # check_hygiene: SPIN/protocol check term (UK spelling)
 unreleased
 until
 update
@@ -424,12 +424,12 @@ used
 user
 users
 using
-validator  # check_hygiene
+validator  # check_hygiene: si4ai desk role
 value
 values
 verb
 verbs
-verifier  # check_hygiene
+verifier  # check_hygiene: verification role/tool term
 version
 via
 view
@@ -437,7 +437,7 @@ wait
 wall
 want
 warm
-webhook  # check_hygiene
+webhook  # check_hygiene: HTTP callback term
 when
 where
 which
@@ -449,7 +449,7 @@ windows
 with
 without
 work
-workflow  # check_hygiene
+workflow  # check_hygiene: GitHub Actions workflow term
 write
 xcode
 yes
@@ -587,4 +587,4 @@ zendesk
 # Exact complete-IP-shaped tokens that are product versions, not hosts.
 # 8.4.13.1 is the official MySQL 8.4 Windows zip revision.
 [address]
-8.4.13.1
+8.4.13.1  # official MySQL 8.4 Windows zip revision

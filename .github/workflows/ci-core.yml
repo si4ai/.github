@@ -659,10 +659,6 @@ jobs:
           PY_VER: ${{ matrix.python-version }}
         run: |
           python .si4ai-github/tools/reuse_pass.py --leg-reuse pytest_windows             --leg-python "$PY_VER" --workflow .github/workflows/ci.yml             --lock-glob "tools/ci-lock/*.txt" --never-base ""
-      - name: ${{ steps.leg_reuse.outputs.key }}
-        if: steps.leg_reuse.outputs.key != '' && steps.leg_reuse.outputs.reused != 'true'
-        shell: bash
-        run: "true"
       - name: Install and run Windows pytest
         if: steps.leg_reuse.outputs.reused != 'true'
         shell: bash
@@ -700,6 +696,10 @@ jobs:
               sys.exit(0)
           sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q"] + tests))
           PY
+      - name: ${{ steps.leg_reuse.outputs.key }}
+        if: success() && steps.leg_reuse.outputs.key != '' && steps.leg_reuse.outputs.reused != 'true'
+        shell: bash
+        run: "true"
 
   codeql_python:
     needs: [select, reuse, hygiene, hidden_code]
@@ -893,11 +893,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if command -v actionlint >/dev/null 2>&1; then
-            actionlint
-          else
-            echo "::notice::actionlint not installed on runner; skipping"
+          if ! command -v actionlint >/dev/null 2>&1; then
+            VER="1.7.12"
+            SHA="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+            TMP="$(mktemp -d)"
+            curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${VER}/actionlint_${VER}_linux_amd64.tar.gz" -o "$TMP/actionlint.tar.gz"
+            echo "${SHA}  $TMP/actionlint.tar.gz" | sha256sum -c -
+            tar -xzf "$TMP/actionlint.tar.gz" -C "$TMP" actionlint
+            export PATH="$TMP:$PATH"
           fi
+          actionlint
 
   validator:
     needs: select

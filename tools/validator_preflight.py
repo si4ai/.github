@@ -125,7 +125,7 @@ def run_targeted_tests_list(
     if not which_fn("rco"):
         return {"tool": "none", "tests": [], "note": "rco not on PATH"}
     proc = runner(
-        ["rco", "tests", "--base", f"origin/{base_ref}"],
+        ["rco", "tests", f"origin/{base_ref}", "HEAD", "--list"],
         cwd=repo_dir,
         log_path=logs_dir / "rco-tests.log",
         check=False,

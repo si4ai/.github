@@ -271,6 +271,10 @@ def check(root: Path) -> dict[str, Any]:
     gate_jobs, gate_probs = declared_gate_jobs(root)
     findings.extend(gate_probs)
     if not gate_probs:
+        for unimpl in sorted((gate_jobs & cc.CORE_JOBS) - cc.CORE_IMPLEMENTED_JOBS):
+            findings.append(
+                f"core job {unimpl!r} is declared in ci/gate.toml but not implemented by ci-core.yml"
+            )
         custom_in_toml = gate_jobs - GATE_TOML_IGNORED
         for extra in sorted(custom_in_ci - custom_in_toml):
             findings.append(

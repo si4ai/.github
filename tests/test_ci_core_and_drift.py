@@ -310,6 +310,8 @@ class TestCiCanary(unittest.TestCase):
                         {"id": 31, "path": ".github/workflows/pr_text.yml", "conclusion": "success"},
                         {"id": 32, "path": ".github/workflows/ci.yml", "conclusion": "success"},
                     ]}
+                if f"/actions/runs?head_sha={SHA_B}&event=merge_group" in path:
+                    return {"workflow_runs": [{"id": 39, "path": ".github/workflows/ci.yml"}]}
                 if f"/actions/runs?head_sha={SHA_B}&event=push" in path:
                     return {"workflow_runs": [{"id": 40, "path": ".github/workflows/ci.yml"}]}
                 if "/actions/runs/40/jobs" in path:

@@ -202,7 +202,7 @@ def cmd_preflight(
             "pin": dr["pin"],
             "findings": list(dr["findings"]),
         }
-        if getattr(args, "strict_drift", False) and not ci_drift["ok"]:
+        if not ci_drift["ok"]:
             raise wc.WorkflowError(
                 "CI workflow drift detected during preflight: " + "; ".join(ci_drift["findings"])
             )
@@ -982,11 +982,20 @@ def format_compact(result: dict[str, Any]) -> str:
     tag = "dry-run" if result.get("dry_run") else "ok"
     if sub == "preflight":
         doc = result["release_doc"]
+        drift = result.get("ci_drift") or {}
+        if not drift.get("checked"):
+            drift_s = "unchecked"
+        elif drift.get("ok"):
+            drift_s = "ok"
+        else:
+            findings = drift.get("findings") or []
+            drift_s = f"RED({len(findings)}: {'; '.join(findings[:2])})"
         return (
             f"[{tag}] preflight: {result['repo']} branch={result['release_branch']} "
             f"sha={result['head_sha'][:12]} clean={result['clean']} "
             f"doc={doc['path'] or 'none'}({doc['sha256']}) "
-            f"ruleset={result['ruleset_present']} version_ok={result['version']['consistent']}"
+            f"ruleset={result['ruleset_present']} version_ok={result['version']['consistent']} "
+            f"drift={drift_s}"
         )
     if sub == "bump-pr":
         return (

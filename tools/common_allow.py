@@ -46,7 +46,9 @@ def load_technical(path: Path = PATH) -> frozenset[str]:
         entry = entry.strip()
         if entry.startswith("[") and entry.endswith("]"):
             current = entry[1:-1].strip()
-        elif entry and current == "anywhere" and comment.strip() == "check_hygiene":
+        elif entry and current == "anywhere" and (
+            comment.strip() == "check_hygiene" or comment.strip().startswith("check_hygiene:")
+        ):
             out.add(entry.casefold())
     return frozenset(out)
 
