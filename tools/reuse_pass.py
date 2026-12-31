@@ -45,7 +45,10 @@ import re
 import subprocess
 import sys
 import time
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - python 3.10
+    import tomli as tomllib  # type: ignore[no-redef]
 import urllib.error
 import urllib.request
 from pathlib import Path

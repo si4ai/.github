@@ -70,5 +70,6 @@ runs:
         REUSE_SCOPE_MODE: ${{ inputs.scope-mode }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
+        python -c "import tomllib" 2>/dev/null || python -c "import tomli" 2>/dev/null || python -m pip install --quiet tomli
         python "$ACTION_PATH/../../../tools/reuse_pass.py" --jobs "$REUSE_JOBS" \
           --workflow "$REUSE_WORKFLOW" --lock-glob "$REUSE_LOCK_GLOB" --never-base "$REUSE_NEVER_BASE"
