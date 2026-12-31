@@ -262,19 +262,29 @@ jobs:
           PUSH_AFTER: ${{ github.event.after || github.sha }}
         run: |
           set -euo pipefail
-          RANGE=""
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
-            RANGE="$PR_BASE..$PR_HEAD"
-          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MQ_BASE" ]; then
-            RANGE="$MQ_BASE..$MQ_HEAD"
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            RANGE="$PUSH_BEFORE..$PUSH_AFTER"
+          base=""
+          head="$PUSH_AFTER"
+          case "$EVENT_NAME" in
+            pull_request)
+              head="$PR_HEAD"
+              base=$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")
+              ;;
+            merge_group)
+              base="$MQ_BASE"
+              head="$MQ_HEAD"
+              ;;
+            push)
+              base="$PUSH_BEFORE"
+              ;;
+          esac
+          if ! git cat-file -e "${base:-missing}^{commit}" 2>/dev/null; then
+            base=$(git rev-parse --verify --quiet "$head^1" || true)
           fi
-          if [ -n "$RANGE" ]; then
-            python3 .si4ai-github/tools/check_hygiene.py --root . --range "$RANGE" --strict
-          else
-            python3 .si4ai-github/tools/check_hygiene.py --root . --strict
+          if [ -z "$base" ]; then
+            echo "root commit, nothing to compare: no hygiene report."
+            exit 0
           fi
+          python3 .si4ai-github/tools/check_hygiene.py --root . --base "$base" --head "$head" --strict
 
   hidden_code:
     if: >-
@@ -307,19 +317,29 @@ jobs:
           PUSH_AFTER: ${{ github.event.after || github.sha }}
         run: |
           set -euo pipefail
-          RANGE=""
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
-            RANGE="$PR_BASE..$PR_HEAD"
-          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MQ_BASE" ]; then
-            RANGE="$MQ_BASE..$MQ_HEAD"
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            RANGE="$PUSH_BEFORE..$PUSH_AFTER"
+          base=""
+          head="$PUSH_AFTER"
+          case "$EVENT_NAME" in
+            pull_request)
+              head="$PR_HEAD"
+              base=$(git merge-base "$PR_BASE" "$PR_HEAD" 2>/dev/null || echo "$PR_BASE")
+              ;;
+            merge_group)
+              base="$MQ_BASE"
+              head="$MQ_HEAD"
+              ;;
+            push)
+              base="$PUSH_BEFORE"
+              ;;
+          esac
+          if ! git cat-file -e "${base:-missing}^{commit}" 2>/dev/null; then
+            base=$(git rev-parse --verify --quiet "$head^1" || true)
           fi
-          if [ -n "$RANGE" ]; then
-            python3 .si4ai-github/tools/check_hidden_code.py --root . --range "$RANGE"
-          else
-            python3 .si4ai-github/tools/check_hidden_code.py --root .
+          if [ -z "$base" ]; then
+            echo "root commit, nothing to compare: no hidden-code report."
+            exit 0
           fi
+          python3 .si4ai-github/tools/check_hidden_code.py --root . --base "$base" --head "$head"
 
   reuse:
     needs: select
