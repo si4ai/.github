@@ -33,7 +33,9 @@ git only, no network. standard library only.
 Optional shadow logging: --shadow-log PATH (or HYGIENE_SHADOW_LOG) appends
 redacted JSONL candidate records to a local file. --shadow-model PATH (or
 HYGIENE_SHADOW_MODEL) names a hygiene_personal_names artifact directory for
-optional scoring. Both are off by default and never change findings or exits.
+optional scoring. --shadow-cycle-id ID (or HYGIENE_SHADOW_CYCLE_ID) overrides the
+cycle recorded in shadow records; otherwise the cycle comes from the model.
+Shadow logging is off by default and never changes findings or exits.
 
 exits 0 by default even with findings; --strict exits 1 when any are found.
 --selftest exits 0 on a clean proof, 1 when a form is wrong, 2 when the
@@ -1442,7 +1444,8 @@ def _start_shadow(args, root: Path, cfg: HygieneConfig) -> None:
         import types
 
         checker = sys.modules.get(__name__) or types.SimpleNamespace(**globals())
-        collector = module.ShadowLog(checker, log_path, model_path)
+        cycle_id = getattr(args, "shadow_cycle_id", None)
+        collector = module.ShadowLog(checker, log_path, model_path, cycle_id)
         collector.deny = deny_words(root, cfg)
         collector.addresses = cfg.addresses
         _SHADOW = collector
@@ -1516,6 +1519,12 @@ def _main(argv: list[str] | None = None) -> int:
         default=None,
         metavar="PATH",
         help="optional hygiene_personal_names artifact directory used only to score shadow records (default: HYGIENE_SHADOW_MODEL, else unscored)",
+    )
+    ap.add_argument(
+        "--shadow-cycle-id",
+        default=None,
+        metavar="ID",
+        help="cycle identifier recorded with scored shadow records, separately from the artifact version (default: HYGIENE_SHADOW_CYCLE_ID, else inferred from the model; e.g. cycle_1 or cycle_4)",
     )
     args = ap.parse_args(argv)
     if not args.staged and not args.tree and not args.selftest and not args.base:

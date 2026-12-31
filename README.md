@@ -233,6 +233,11 @@ python3 tools/check_hygiene.py --root . --tree --shadow-log ../hygiene-shadow.js
 - `--shadow-model PATH` or `HYGIENE_SHADOW_MODEL`: optional artifact directory
   containing `manifest.json`, `head.json`, `calibrator.json` and `profiles.json`.
   Without a model, records are still written and the classifier fields are null.
+  The scorer supports the 23 signals of cycle 1 and the 28 signals of cycle 4.
+- `--shadow-cycle-id ID` or `HYGIENE_SHADOW_CYCLE_ID`: optional value for the
+  `cycle_id` field, which is separate from `hc_artifact_version`. Otherwise
+  `cycle_id` comes from the model metadata or its declared signals, such as
+  `cycle_1` or `cycle_4`, and is empty when unknown or unscored.
 
 Records are local and must not be committed or uploaded. Use a path outside the
 repository, under its `.git` directory, or in an ignored file. A scanned file,
