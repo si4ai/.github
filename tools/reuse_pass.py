@@ -64,6 +64,7 @@ V2_RECORD_EVENTS = (EVENT, *TREE_EVENTS, "workflow_dispatch", "schedule")
 CONCLUSIVE = ("success", "failure", "timed_out")
 KEY_PREFIX = "reuse-key v1 "
 KEY_PREFIX_V2 = "reuse-key v2 "
+SEEN_PREFIX_V2 = "reuse-seen v2 "
 SCOPE_MODES = ("selected", "full", "mapped")
 PAGE = 100
 MAX_PAGES = 5
@@ -328,12 +329,95 @@ def input_hash(
     if not globs:
         return ""
     matched = [rel for rel in _list_repo_files(root) if any(match_glob(rel, g) for g in globs)]
+    content = canonical_contents(root, matched)
     h = hashlib.sha256()
     for rel in matched:
-        p = root / rel
-        if p.is_file():
-            h.update(rel.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+        data = content.get(rel)
+        if data is None:
+            p = root / rel
+            if p.is_symlink():
+                data = normalize_text(os.fsencode(os.readlink(p)))
+            elif p.is_file():
+                data = normalize_text(p.read_bytes())
+            else:
+                continue
+        h.update(rel.encode("utf-8") + b"\0" + data + b"\0")
     return h.hexdigest()
+
+
+def normalize_text(data: bytes) -> bytes:
+    """CRLF -> LF for text (no NUL byte); binary content is unchanged.
+
+    Git stores text with LF, and a Windows checkout with core.autocrlf writes
+    CRLF into the working tree. Normalizing makes both hash the same.
+    """
+    if b"\0" in data:
+        return data
+    return data.replace(b"\r\n", b"\n")
+
+
+def canonical_contents(root: Path, rels: list[str]) -> dict[str, bytes]:
+    """rel -> canonical content: the index blob (what Git stores) when the path is
+    tracked and the working tree copy is not a modified regular file; otherwise
+    the working tree bytes with text line endings normalized.
+
+    A clean CI checkout hashes its Git blobs on every OS. An uncommitted edit
+    still changes the hash, as hashing the working tree did before.
+    """
+    if not rels:
+        return {}
+    try:
+        staged = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=root, check=False, capture_output=True)
+        if staged.returncode != 0:
+            return {}
+        changed = subprocess.run(["git", "diff", "--name-only", "-z"], cwd=root, check=False, capture_output=True)
+    except OSError:
+        return {}
+    dirty = set(changed.stdout.decode("utf-8", "replace").split("\0")) if changed.returncode == 0 else set(rels)
+    want = set(rels)
+    blobs: dict[str, str] = {}
+    for entry in staged.stdout.decode("utf-8", "replace").split("\0"):
+        if not entry or "\t" not in entry:
+            continue
+        meta, rel = entry.split("\t", 1)
+        parts = meta.split()
+        if len(parts) != 3 or parts[2] != "0" or rel not in want:
+            continue
+        mode = parts[0]
+        if mode == "160000":
+            continue
+        if rel in dirty and mode != "120000":
+            continue
+        blobs[rel] = parts[1]
+    if not blobs:
+        return {}
+    ids = sorted(set(blobs.values()))
+    try:
+        batch = subprocess.run(["git", "cat-file", "--batch"], cwd=root, check=False, capture_output=True,
+                               input=("\n".join(ids) + "\n").encode())
+    except OSError:
+        return {}
+    if batch.returncode != 0:
+        return {}
+    by_id: dict[str, bytes] = {}
+    buf = batch.stdout
+    pos = 0
+    while pos < len(buf):
+        nl = buf.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = buf[pos:nl].split()
+        pos = nl + 1
+        if len(header) != 3:
+            continue
+        size = int(header[2])
+        by_id[header[0].decode()] = buf[pos:pos + size]
+        pos += size + 1
+    out: dict[str, bytes] = {}
+    for rel, sha in blobs.items():
+        if sha in by_id:
+            out[rel] = normalize_text(by_id[sha])
+    return out
 
 
 # ---- the fingerprint -------------------------------------------------------
@@ -470,6 +554,7 @@ def candidates(
     tree: str = "",
     *,
     input_hash_mode: bool = False,
+    workflow: str = ".github/workflows/ci.yml",
 ) -> list[str]:
     """Commits whose check runs are searched for an earlier pass.
 
@@ -503,8 +588,7 @@ def candidates(
     if not input_hash_mode and not tree:
         return shas
     allowed = V2_RECORD_EVENTS if input_hash_mode else ALLOWED_EVENTS
-    data = fetch(f"/repos/{repo}/actions/runs?per_page={PAGE}")
-    for run in (data.get("workflow_runs") or []) if isinstance(data, dict) else []:
+    for run in workflow_runs(fetch, repo, workflow=workflow, input_hash_mode=input_hash_mode):
         if (run.get("repository") or {}).get("full_name") != repo:
             continue
         if (run.get("head_repository") or {}).get("full_name") != repo:
@@ -517,6 +601,54 @@ def candidates(
         if sha and sha not in shas:
             shas.append(sha)
     return shas
+
+
+class CachedFetch:
+    """Cache API reads within one lookup process. Errors are not cached."""
+
+    def __init__(self, fetch: Callable[[str], object]) -> None:
+        self._fetch = fetch
+        self._cache: dict[str, object] = {}
+
+    def __call__(self, path: str) -> object:
+        if path not in self._cache:
+            self._cache[path] = self._fetch(path)
+        return self._cache[path]
+
+
+# Workflows whose runs can record a reusable pass. Listing every repository
+# workflow lets skipped release_queue and pr_text runs crowd the 100-run window.
+V2_RUN_WORKFLOWS = ("pytest-os.yml", "macos-check.yml")
+
+
+def workflow_runs(fetch: Callable[[str], object], repo: str, *, workflow: str = ".github/workflows/ci.yml",
+                  input_hash_mode: bool = False) -> list[dict]:
+    """The recent runs of the target workflow (and, for v2, the OS workflows that record keys)."""
+    names: list[str] = []
+    target = (workflow or "").split("@")[0].rstrip("/").split("/")[-1]
+    if target:
+        names.append(target)
+    if input_hash_mode:
+        for extra in V2_RUN_WORKFLOWS:
+            if extra not in names:
+                names.append(extra)
+    out: list[dict] = []
+    seen: set[int] = set()
+    for name in names:
+        try:
+            data = fetch(f"/repos/{repo}/actions/workflows/{name}/runs?per_page={PAGE}")
+        except ApiError as exc:
+            if "status 404" in str(exc):
+                continue
+            raise
+        for run in (data.get("workflow_runs") or []) if isinstance(data, dict) else []:
+            rid = int(run.get("id") or 0)
+            if rid and rid in seen:
+                continue
+            if rid:
+                seen.add(rid)
+            out.append(run)
+    return out
 
 
 def check_runs(fetch: Callable[[str], object], repo: str, sha: str) -> tuple[list[dict], bool]:
@@ -532,11 +664,89 @@ def check_runs(fetch: Callable[[str], object], repo: str, sha: str) -> tuple[lis
 
 
 def newest_conclusive(runs: list[dict], job: str) -> dict | None:
-    rows = [r for r in runs if r.get("name") == job and r.get("status") == "completed"
+    rows = [r for r in runs if job_name_matches(str(r.get("name") or ""), job) and r.get("status") == "completed"
             and (r.get("conclusion") or "") in CONCLUSIVE]
     if not rows:
         return None
     return max(rows, key=lambda r: (r.get("completed_at") or "", int(r.get("id") or 0)))
+
+
+def job_name_matches(name: str, job: str) -> bool:
+    """The exact job name, or a reusable-workflow child: job / child."""
+    name = (name or "").strip()
+    job = (job or "").strip()
+    if not name or not job:
+        return False
+    return name == job or name.startswith(job + " / ")
+
+
+def reusable_child(name: str, job: str) -> str:
+    prefix = (job or "") + " / "
+    if not (name or "").startswith(prefix):
+        return ""
+    return name[len(prefix):].strip()
+
+
+SCOPE_INDEPENDENT_JOBS = frozenset({"pack", "package", "codeql_python", "codeql_actions"})
+PACK_CHILDREN = ("build_pack", "check_pack", "cli_smoke")
+
+
+def fingerprints_match(recorded: str, wanted: str, job: str) -> bool:
+    """True when recorded is the wanted fingerprint.
+
+    pack, package and CodeQL do not depend on the pytest scope, so their scope
+    label is ignored. OS jobs accept a recorded full pass for a selected lookup.
+    """
+    if not recorded or not wanted:
+        return False
+    if recorded == wanted:
+        return True
+    if not (is_v2_key(recorded) and is_v2_key(wanted)):
+        return False
+    a = parse_v2_key(recorded)
+    b = parse_v2_key(wanted)
+    if a.get("job") != job or b.get("job") != job:
+        return False
+    if job in SCOPE_INDEPENDENT_JOBS:
+        a = dict(a)
+        b = dict(b)
+        a.pop("scope", None)
+        b.pop("scope", None)
+        return a == b
+    if job in OS_REUSE_JOBS:
+        if a.get("input") != b.get("input") or a.get("os") != b.get("os") or a.get("py") != b.get("py"):
+            return False
+        return _scope_satisfies(a.get("scope", ""), b.get("scope", ""))
+    return False
+
+
+def _scope_satisfies(recorded: str, wanted: str) -> bool:
+    if recorded == wanted:
+        return True
+    return recorded == "full" and wanted in ("selected", "mapped")
+
+
+def recorded_key_any(job_json: dict, job: str) -> str:
+    """The v1 or v2 key step a job recorded, success or failure. '' when none."""
+    for st in job_json.get("steps") or []:
+        name = str(st.get("name") or "")
+        if st.get("conclusion") != "success":
+            continue
+        if name.startswith(KEY_PREFIX_V2):
+            if parse_v2_key(name).get("job") == job:
+                return name
+        elif name.startswith(KEY_PREFIX):
+            if ("job=" + job) in name.split():
+                return name
+    return ""
+
+
+def _run_order(run: dict) -> tuple:
+    return (run.get("completed_at") or "", int(run.get("id") or 0))
+
+
+def _is_conclusive(run: dict) -> bool:
+    return run.get("status") == "completed" and (run.get("conclusion") or "") in CONCLUSIVE
 
 
 def verify(fetch: Callable[[str], object], repo: str, run: dict, key: str, workflow: str,
@@ -632,6 +842,99 @@ def _py_matches(recorded: str, version: str) -> bool:
     return bool(recorded) and bool(version) and (recorded == version or recorded.startswith(version + "."))
 
 
+def recorded_seen_key(job_json: dict, job: str) -> str:
+    """The fingerprint a job recorded before its tests ran (reuse-seen), or ''."""
+    for st in job_json.get("steps") or []:
+        name = str(st.get("name") or "")
+        if st.get("conclusion") != "success" or not name.startswith(SEEN_PREFIX_V2):
+            continue
+        parts = parse_v2_key(KEY_PREFIX_V2 + name[len(SEEN_PREFIX_V2):])
+        if parts.get("job") == job:
+            return KEY_PREFIX_V2 + name[len(SEEN_PREFIX_V2):]
+    return ""
+
+
+def _os_leg_record(fetch: Callable[[str], object], repo: str, run: dict, job: str) -> tuple[str, bool]:
+    """(fingerprint, passed) recorded by an OS leg.
+
+    passed is true only when the leg recorded its key after pytest succeeded.
+    A leg masked by continue-on-error can conclude success after a failure, so
+    the conclusion alone is not a pass. The pre-test reuse-seen step carries the
+    fingerprint of a failed leg.
+    """
+    job_json = _job_json(fetch, repo, run)
+    if not isinstance(job_json, dict):
+        return "", False
+    passed_key = recorded_v2_key(job_json, job)
+    if passed_key and run.get("conclusion") == "success":
+        return passed_key, True
+    seen_key = recorded_seen_key(job_json, job)
+    if passed_key:
+        return passed_key, False
+    return seen_key, False
+
+
+def _os_parts_match(parts: dict[str, str], job: str, digest: str, scope_mode: str, version: str) -> bool:
+    os_prefix, arch = OS_REUSE_JOBS[job]
+    if parts.get("input") != digest:
+        return False
+    if not _scope_satisfies(parts.get("scope", ""), scope_mode):
+        return False
+    os_part = parts.get("os", "")
+    if not os_part.startswith(os_prefix) or (arch and not os_part.endswith(arch)):
+        return False
+    return _py_matches(parts.get("py", ""), version)
+
+
+def find_os_leg(
+    fetch: Callable[[str], object],
+    repo: str,
+    pool: list[dict],
+    job: str,
+    digest: str,
+    scope_mode: str,
+    version: str,
+    workflow: str,
+    seen: dict[str, dict],
+) -> tuple[dict | None, str]:
+    """Newest conclusive result for this leg fingerprint decides."""
+    legs = [r for r in pool if is_os_leg(str(r.get("name") or ""), job) and _is_conclusive(r)]
+    matched: list[tuple[dict, bool]] = []
+    unknown: list[dict] = []
+    saw_other = False
+    for run in legs:
+        named = leg_python(str(run.get("name") or ""))
+        if named and not _py_matches(named, version) and named != version:
+            continue
+        key, passed = _os_leg_record(fetch, repo, run, job)
+        if not key:
+            if not passed:
+                unknown.append(run)
+            continue
+        parts = parse_v2_key(key)
+        if named and not _py_matches(parts.get("py", ""), version):
+            continue
+        if _os_parts_match(parts, job, digest, scope_mode, version):
+            matched.append((run, passed))
+        else:
+            saw_other = True
+    if not matched and not unknown:
+        if saw_other:
+            return None, "leg for Python %s recorded a different input hash or scope" % version
+        return None, "no earlier conclusive leg for Python %s" % version
+    pool2 = [run for run, _ in matched] + unknown
+    newest = max(pool2, key=_run_order)
+    if newest in unknown:
+        return None, "newest conclusive leg for Python %s recorded no fingerprint" % version
+    passed = next(p for r, p in matched if r is newest)
+    if not passed:
+        return None, "newest conclusive leg for Python %s did not pass" % version
+    bad = _run_meta_ok(fetch, repo, newest, KEY_PREFIX_V2 + "job=" + job, workflow, seen)
+    if bad:
+        return None, bad
+    return newest, ""
+
+
 def find_os_job(
     fetch: Callable[[str], object],
     repo: str,
@@ -646,60 +949,123 @@ def find_os_job(
     """(one passing leg check run, '') when every expected matrix leg of an OS
     job passed with this input hash, scope, and OS; else (None, why).
 
-    The lookup runs on Linux, so it cannot rebuild the OS runner's key from its
-    own environment. It reads the v2 key each leg recorded and compares the
-    input hash, scope, OS, and Python version. A leg whose conclusion was
-    masked by continue-on-error still counts only when it recorded its key,
-    which happens only after pytest succeeded.
+    Each Python leg is decided by the newest conclusive result for that leg's
+    fingerprint, not by the newest leg of any fingerprint.
     """
-    os_prefix, arch = OS_REUSE_JOBS[job]
     legs = [r for r in pool if is_os_leg(str(r.get("name") or ""), job)]
     if not legs:
         return None, "no earlier run of this OS job"
     first: dict | None = None
     for version in versions:
-        rows = []
-        for r in legs:
-            if r.get("status") != "completed" or (r.get("conclusion") or "") not in CONCLUSIVE:
-                continue
-            named = leg_python(str(r.get("name") or ""))
-            if named and not _py_matches(named, version) and named != version:
-                continue
-            rows.append(r)
-        if not rows:
-            return None, "no earlier conclusive leg for Python %s" % version
-        run = max(rows, key=lambda r: (r.get("completed_at") or "", int(r.get("id") or 0)))
-        if run.get("conclusion") != "success":
-            return None, "newest conclusive leg for Python %s is %s" % (version, run.get("conclusion"))
-        m = DETAILS.search(run.get("details_url") or "")
-        if not m:
-            return None, "leg check run has no workflow job link"
-        run_id, job_id = m.group(1), m.group(2)
-        if run_id not in seen:
-            seen[run_id] = fetch(f"/repos/{repo}/actions/runs/{run_id}")
-        wr = seen[run_id]
-        if (wr.get("repository") or {}).get("full_name") != repo or \
-                (wr.get("head_repository") or {}).get("full_name") != repo:
-            return None, "earlier run is not from this repository's own branch"
-        if wr.get("event") not in V2_RECORD_EVENTS:
-            return None, "earlier run event is %s" % wr.get("event")
-        job_json = fetch(f"/repos/{repo}/actions/jobs/{job_id}")
-        key = recorded_v2_key(job_json, job)
-        if not key:
-            return None, "leg for Python %s recorded no passing v2 key" % version
-        parts = parse_v2_key(key)
-        if parts.get("input") != digest:
-            return None, "leg for Python %s recorded a different input hash" % version
-        if parts.get("scope") != scope_mode:
-            return None, "leg for Python %s recorded scope %s, not %s" % (version, parts.get("scope"), scope_mode)
-        os_part = parts.get("os", "")
-        if not os_part.startswith(os_prefix) or (arch and not os_part.endswith(arch)):
-            return None, "leg for Python %s ran on %s, not %s" % (version, os_part, job)
-        if not _py_matches(parts.get("py", ""), version):
-            return None, "leg recorded Python %s, not %s" % (parts.get("py"), version)
+        run, bad = find_os_leg(fetch, repo, pool, job, digest, scope_mode, version, workflow, seen)
+        if run is None:
+            return None, bad
         if first is None:
             first = run
     return first, ""
+
+
+def _job_json(fetch: Callable[[str], object], repo: str, run: dict) -> dict | None:
+    m = DETAILS.search(run.get("details_url") or "")
+    if not m:
+        return None
+    return fetch(f"/repos/{repo}/actions/jobs/{m.group(2)}")  # type: ignore[return-value]
+
+
+def _run_meta_ok(fetch: Callable[[str], object], repo: str, run: dict, key: str, workflow: str,
+                 seen: dict[str, dict]) -> str:
+    m = DETAILS.search(run.get("details_url") or "")
+    if not m:
+        return "check run has no workflow job link"
+    run_id = m.group(1)
+    if run_id not in seen:
+        seen[run_id] = fetch(f"/repos/{repo}/actions/runs/{run_id}")  # type: ignore[assignment]
+    wr = seen[run_id]
+    if (wr.get("repository") or {}).get("full_name") != repo or \
+            (wr.get("head_repository") or {}).get("full_name") != repo:
+        return "earlier run is not from this repository's own branch"
+    allowed = V2_RECORD_EVENTS if is_v2_key(key) else ALLOWED_EVENTS
+    if wr.get("event") not in allowed:
+        return "earlier run event is %s, not in %s" % (wr.get("event"), ", ".join(allowed))
+    if workflow and not is_v2_key(key) and not str(wr.get("path") or "").startswith(workflow):
+        return "earlier run is another workflow"
+    return ""
+
+
+def fingerprint_decision(
+    fetch: Callable[[str], object],
+    repo: str,
+    rows: list[dict],
+    job: str,
+    key: str,
+    workflow: str,
+    seen: dict[str, dict],
+) -> tuple[dict | None, str]:
+    """Newest conclusive result for this exact fingerprint decides.
+
+    A conclusive run of the same job whose recorded key differs is ignored, so an
+    unrelated branch cannot hide an older matching pass. A conclusive failure
+    that recorded no key cannot be assigned a fingerprint and blocks reuse.
+    """
+    matched: list[tuple[dict, str]] = []
+    unknown_failures: list[dict] = []
+    saw_other = False
+    for run in rows:
+        if not _is_conclusive(run):
+            continue
+        job_json = _job_json(fetch, repo, run)
+        recorded = recorded_key_any(job_json, job) if isinstance(job_json, dict) else ""
+        if recorded:
+            if fingerprints_match(recorded, key, job):
+                matched.append((run, recorded))
+            else:
+                saw_other = True
+            continue
+        if run.get("conclusion") != "success":
+            unknown_failures.append(run)
+    if not matched and not unknown_failures:
+        if saw_other:
+            return None, "earlier job recorded a different key (code, workflow, lock, runner or python differ)"
+        return None, "no earlier conclusive run on this tree in this pull request"
+    pool = [run for run, _ in matched] + unknown_failures
+    newest = max(pool, key=_run_order)
+    if newest.get("conclusion") != "success":
+        return None, "newest conclusive run is %s: %s" % (newest.get("conclusion"), newest.get("html_url"))
+    if newest in unknown_failures:
+        return None, "newest conclusive run recorded no key"
+    bad = _run_meta_ok(fetch, repo, newest, key, workflow, seen)
+    if bad:
+        return None, bad
+    bad = verify(fetch, repo, newest, key, workflow, seen)
+    if bad and not (job in SCOPE_INDEPENDENT_JOBS or job in OS_REUSE_JOBS):
+        return None, bad
+    if bad:
+        # verify() requires the exact key step. Scope-independent and OS jobs may
+        # match a recorded key that differs only in an allowed scope label.
+        job_json = _job_json(fetch, repo, newest)
+        recorded = recorded_key_any(job_json, job) if isinstance(job_json, dict) else ""
+        if not fingerprints_match(recorded, key, job):
+            return None, bad
+        if newest.get("conclusion") != "success":
+            return None, bad
+        job_conc = job_json.get("conclusion") if isinstance(job_json, dict) else ""
+        if job_conc != "success":
+            return None, "earlier job conclusion is %s" % job_conc
+    return newest, ""
+
+
+def _pack_rows(pool: list[dict]) -> dict[str, list[dict]] | None:
+    children: dict[str, list[dict]] = {c: [] for c in PACK_CHILDREN}
+    any_child = False
+    for run in pool:
+        child = reusable_child(str(run.get("name") or ""), "pack")
+        if not child:
+            continue
+        base = child.split(" (", 1)[0]
+        if base in children:
+            children[base].append(run)
+            any_child = True
+    return children if any_child else None
 
 
 def find(
@@ -713,12 +1079,14 @@ def find(
     log: Callable[[str], None] = print,
 ) -> dict[str, dict | None]:
     """job -> the earlier passing check run, or None."""
+    fetch = CachedFetch(fetch)
     out: dict[str, dict | None] = {j: None for j in jobs}
     why: dict[str, str] = {}
     pool: list[dict] = []
     cut = False
     v2_mode = _any_v2_key(keys)
-    for sha in candidates(fetch, repo, pr, head, tree=_tree_from_keys(keys), input_hash_mode=v2_mode):
+    for sha in candidates(fetch, repo, pr, head, tree=_tree_from_keys(keys), input_hash_mode=v2_mode,
+                         workflow=workflow):
         runs, more_cut = check_runs(fetch, repo, sha)
         pool.extend(runs)
         cut = cut or more_cut
@@ -738,17 +1106,30 @@ def find(
             else:
                 out[job] = run
             continue
-        run = newest_conclusive(pool, job)
+        if job == "pack":
+            children = _pack_rows(pool)
+            if children is not None:
+                first = None
+                bad = ""
+                for child in PACK_CHILDREN:
+                    run, bad = fingerprint_decision(fetch, repo, children[child], job, keys[job], workflow, seen)
+                    if run is None:
+                        bad = "%s: %s" % (child, bad or "no earlier pass")
+                        first = None
+                        break
+                    if first is None:
+                        first = run
+                if first is None:
+                    why[job] = bad or "no earlier pass"
+                else:
+                    out[job] = first
+                continue
+        rows = [r for r in pool if job_name_matches(str(r.get("name") or ""), job)]
+        run, bad = fingerprint_decision(fetch, repo, rows, job, keys[job], workflow, seen)
         if run is None:
-            why[job] = "no earlier conclusive run on this tree in this pull request"
-        elif run["conclusion"] != "success":
-            why[job] = "newest conclusive run is %s: %s" % (run["conclusion"], run.get("html_url"))
+            why[job] = bad
         else:
-            bad = verify(fetch, repo, run, keys[job], workflow, seen)
-            if bad:
-                why[job] = bad
-            else:
-                out[job] = run
+            out[job] = run
     if cut:
         log("reuse: more than %d check runs on a candidate; nothing is reused" % (PAGE * MAX_PAGES))
         out = {j: None for j in jobs}
@@ -760,6 +1141,83 @@ def find(
         else:
             log("reuse: %s runs: %s" % (job, why.get(job, "no earlier pass")))
     return out
+
+
+
+def resolve_python_version(spec: str) -> str:
+    """Full Python version for a minor spec such as 3.10, from that interpreter."""
+    spec = (spec or "").strip()
+    if not spec:
+        return platform.python_version()
+    if spec.count(".") >= 2:
+        return spec
+    current = platform.python_version()
+    if current == spec or current.startswith(spec + "."):
+        return current
+    exe = "python" + spec
+    try:
+        out = subprocess.run([exe, "-c", "import platform; print(platform.python_version())"],
+                             check=False, capture_output=True, text=True)
+    except OSError:
+        return ""
+    if out.returncode != 0:
+        return ""
+    return out.stdout.strip()
+
+
+def job_python_map(env: dict[str, str]) -> dict[str, str]:
+    raw = (env.get("REUSE_JOB_PYTHON_VERSIONS") or "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if str(k) and str(v)}
+
+
+def leg_reuse(args, env, fetch, root, emit, use_v2: bool, scope_mode: str) -> int:
+    """Write reused=true|false for one OS/Python leg. API errors exit 1."""
+    job = args.leg_reuse
+    emit("reused", "false")
+    if job not in OS_REUSE_JOBS:
+        print("reuse: --leg-reuse must be an OS job", file=sys.stderr)
+        return 2
+    no = refusal(env, args.never_base, scope_mode=scope_mode if use_v2 else "")
+    if no:
+        print("reuse: " + no + "; this leg runs")
+        return 0
+    repo, head, token = env.get("GITHUB_REPOSITORY", ""), env.get("HEAD_SHA", ""), env.get("GH_TOKEN", "")
+    pr = env.get("PR_NUMBER", "")
+    if not (repo and head and (token or fetch)):
+        print("reuse: GITHUB_REPOSITORY, HEAD_SHA and GH_TOKEN are required", file=sys.stderr)
+        return 2
+    version = (args.leg_python or env.get("REUSE_LEG_PYTHON") or "").strip()
+    if not version:
+        version = platform.python_version()
+    digest = input_hash(root, job)
+    scope = scope_mode or "selected"
+    get = CachedFetch(fetch or (lambda path: http_fetch(path, token)))
+    pool: list[dict] = []
+    try:
+        for sha in candidates(get, repo, pr, head, input_hash_mode=True, workflow=args.workflow):
+            runs, cut = check_runs(get, repo, sha)
+            if cut:
+                print("reuse: check run list too long; this leg runs")
+                return 0
+            pool.extend(runs)
+        run, bad = find_os_leg(get, repo, pool, job, digest, scope, version, args.workflow, {})
+    except ApiError as exc:
+        print("reuse failed: %s" % exc)
+        return 1
+    if run is None:
+        print("reuse: %s Python %s runs: %s" % (job, version, bad))
+        return 0
+    print("reuse: %s Python %s passed earlier on the same fingerprint: %s" % (job, version, run.get("html_url")))
+    emit("reused", "true")
+    return 0
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
@@ -775,6 +1233,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
                     help="use v2 per-job input hashing (job, input_hash, os, py_version, scope_mode)")
     ap.add_argument("--scope-mode", default="",
                     help="scope mode for v2 keys: selected, full, or mapped (default: selected)")
+    ap.add_argument("--seen", action="store_true",
+                    help="with --key, print the pre-test reuse-seen marker instead of the reuse-key")
+    ap.add_argument("--leg-reuse", metavar="JOB", default="",
+                    help="decide reuse for one OS matrix leg (pytest_windows, pytest_macos, pytest_linux_arm64)")
+    ap.add_argument("--leg-python", default="",
+                    help="matrix Python version of the leg, for example 3.10")
     args = ap.parse_args(argv)
     root = root or Path.cwd()
     out_path = env.get("GITHUB_OUTPUT")
@@ -797,10 +1261,14 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
                 py_version=platform.python_version(),
                 scope_mode=scope_mode or "selected",
             )
+            if args.seen and key.startswith(KEY_PREFIX_V2):
+                key = SEEN_PREFIX_V2 + key[len(KEY_PREFIX_V2):]
             emit("key", key)
         else:
             emit("key", key_for(args.key, components(env, root, args.workflow, args.lock_glob)))
         return 0
+    if args.leg_reuse:
+        return leg_reuse(args, env, fetch, root, emit, use_v2, scope_mode)
     jobs = args.jobs.split()
     if not jobs:
         print("reuse: --jobs or --key is required", file=sys.stderr)
@@ -824,16 +1292,20 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
         job_inputs = load_job_inputs(root)
         os_name = _os_from_env(env)
         py_ver = platform.python_version()
-        keys = {
-            j: input_key_for(
+        py_map = job_python_map(env)
+        resolved: dict[str, str] = {}
+        keys = {}
+        for j in jobs:
+            spec = py_map.get(j, "")
+            if spec not in resolved:
+                resolved[spec] = resolve_python_version(spec) if spec else py_ver
+            keys[j] = input_key_for(
                 j,
                 input_hash(root, j, job_inputs),
                 os_name=os_name,
-                py_version=py_ver,
+                py_version=resolved[spec],
                 scope_mode=scope_mode or "selected",
             )
-            for j in jobs
-        }
     else:
         comps = components(env, root, args.workflow, args.lock_glob)
         keys = {j: key_for(j, comps) for j in jobs}

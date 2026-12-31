@@ -65,6 +65,29 @@ cache or an artifact a job wrote:
 - the job concluded success and its step list has the recorded key with
   conclusion success.
 
+
+## Fingerprint-indexed lookup
+
+The lookup indexes conclusive results by fingerprint. For each job it uses the
+newest conclusive result of that exact fingerprint. An unrelated run of the same
+job name on another branch does not hide an older matching pass, and a newer
+failure of the same fingerprint still blocks reuse. `ci_gate` uses the same
+lookup. Workflow-run discovery reads the target workflow, plus the OS workflows
+that record v2 keys, so skipped release-queue and PR-text runs do not fill the
+history window. API reads are cached within one lookup.
+
+The v2 input hash uses canonical Git blob content, with CRLF normalized to LF
+for text, so a Windows checkout hashes the same as Linux.
+
+pack and CodeQL ignore the pytest scope label. A recorded full OS pass can
+satisfy a selected OS lookup; a selected OS pass does not satisfy a full lookup.
+Reusable-workflow check names such as `codeql_python / analyze (python)` and
+`pack / build_pack` match the caller job. pack is reused only when build_pack,
+check_pack and cli_smoke all passed for that fingerprint.
+
+Each OS matrix leg can look up its own earlier pass inside `pytest_os.yml`.
+One reuse-pass call can cover several Python versions with `job-python-versions`.
+
 ## Never skips
 
 A run never skips DURING `workflow_dispatch`, `schedule`,

@@ -159,6 +159,9 @@ jobs:
     continue-on-error: ${{ inputs.defer_unavailable }}
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
       started: ${{ steps.mark_started.outputs.started }}
       test_outcome: ${{ steps.run_pytest.outcome }}
@@ -219,6 +222,36 @@ jobs:
         env:
           INSTALL_CMD: ${{ inputs.install_cmd }}
         run: bash -euo pipefail -c "$INSTALL_CMD"
+      - name: Install tomli when tomllib is missing
+        shell: bash
+        run: python -c "import tomllib" 2>/dev/null || python -c "import tomli" 2>/dev/null || python -m pip install --quiet tomli
+      - name: Record leg fingerprint before tests
+        id: reuse_seen
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_windows == 'all') && 'full' || 'selected' }}
+        run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_windows --input-hash --seen
+      - name: ${{ steps.reuse_seen.outputs.key }}
+        if: steps.reuse_seen.outputs.key != ''
+        shell: bash
+        run: "true"
+      - name: Check this leg's earlier pass
+        id: leg_reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_windows == 'all') && 'full' || 'selected' }}
+          REUSE_LEG_PYTHON: ${{ matrix.python-version }}
+        run: python "$RUNNER_TEMP/reuse_pass.py" --leg-reuse pytest_windows --leg-python "$REUSE_LEG_PYTHON" --input-hash
       - name: Run Windows pytest
         id: run_pytest
         shell: bash
@@ -227,17 +260,18 @@ jobs:
           SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_windows }}
           PYTEST_ARGS: ${{ inputs.pytest_args }}
           PYTHONUTF8_ZERO: ${{ inputs.windows_utf8_zero }}
+        if: steps.leg_reuse.outputs.reused != 'true'
         run: python "$RUNNER_TEMP/run_os_pytest.py" --run --os windows
       - name: Compute reuse fingerprint
         id: reuse_key
-        if: steps.run_pytest.outcome == 'success'
+        if: steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true'
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
           REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_windows == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_windows --input-hash
       - name: ${{ steps.reuse_key.outputs.key }}
-        if: steps.run_pytest.outcome == 'success' && steps.reuse_key.outputs.key != ''
+        if: (steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true') && steps.reuse_key.outputs.key != ''
         shell: bash
         run: "true"
 
@@ -247,9 +281,11 @@ jobs:
         env:
           LEG: ${{ matrix.os }}-${{ matrix.python-version }}
           OUTCOME: ${{ steps.run_pytest.outcome }}
+          REUSED: ${{ steps.leg_reuse.outputs.reused }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
+          if [ "${REUSED:-}" = "true" ]; then OUTCOME=success; fi
           printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.outcome"
       - name: upload leg outcome
         if: always()
@@ -270,6 +306,9 @@ jobs:
     continue-on-error: ${{ inputs.defer_unavailable }}
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
       started: ${{ steps.mark_started.outputs.started }}
       test_outcome: ${{ steps.run_pytest.outcome }}
@@ -330,6 +369,36 @@ jobs:
         env:
           INSTALL_CMD: ${{ inputs.install_cmd }}
         run: bash -euo pipefail -c "$INSTALL_CMD"
+      - name: Install tomli when tomllib is missing
+        shell: bash
+        run: python -c "import tomllib" 2>/dev/null || python -c "import tomli" 2>/dev/null || python -m pip install --quiet tomli
+      - name: Record leg fingerprint before tests
+        id: reuse_seen
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_macos == 'all') && 'full' || 'selected' }}
+        run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_macos --input-hash --seen
+      - name: ${{ steps.reuse_seen.outputs.key }}
+        if: steps.reuse_seen.outputs.key != ''
+        shell: bash
+        run: "true"
+      - name: Check this leg's earlier pass
+        id: leg_reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_macos == 'all') && 'full' || 'selected' }}
+          REUSE_LEG_PYTHON: ${{ matrix.python-version }}
+        run: python "$RUNNER_TEMP/reuse_pass.py" --leg-reuse pytest_macos --leg-python "$REUSE_LEG_PYTHON" --input-hash
       - name: Run macOS pytest
         id: run_pytest
         shell: bash
@@ -338,17 +407,18 @@ jobs:
           SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_macos }}
           PYTEST_ARGS: ${{ inputs.pytest_args }}
           PYTHONUTF8_ZERO: "false"
+        if: steps.leg_reuse.outputs.reused != 'true'
         run: python "$RUNNER_TEMP/run_os_pytest.py" --run --os macos
       - name: Compute reuse fingerprint
         id: reuse_key
-        if: steps.run_pytest.outcome == 'success'
+        if: steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true'
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
           REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_macos == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_macos --input-hash
       - name: ${{ steps.reuse_key.outputs.key }}
-        if: steps.run_pytest.outcome == 'success' && steps.reuse_key.outputs.key != ''
+        if: (steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true') && steps.reuse_key.outputs.key != ''
         shell: bash
         run: "true"
 
@@ -358,9 +428,11 @@ jobs:
         env:
           LEG: ${{ matrix.os }}-${{ matrix.python-version }}
           OUTCOME: ${{ steps.run_pytest.outcome }}
+          REUSED: ${{ steps.leg_reuse.outputs.reused }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
+          if [ "${REUSED:-}" = "true" ]; then OUTCOME=success; fi
           printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.outcome"
       - name: upload leg outcome
         if: always()
@@ -381,6 +453,9 @@ jobs:
     continue-on-error: ${{ inputs.defer_unavailable }}
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     outputs:
       started: ${{ steps.mark_started.outputs.started }}
       test_outcome: ${{ steps.run_pytest.outcome }}
@@ -441,6 +516,36 @@ jobs:
         env:
           INSTALL_CMD: ${{ inputs.install_cmd }}
         run: bash -euo pipefail -c "$INSTALL_CMD"
+      - name: Install tomli when tomllib is missing
+        shell: bash
+        run: python -c "import tomllib" 2>/dev/null || python -c "import tomli" 2>/dev/null || python -m pip install --quiet tomli
+      - name: Record leg fingerprint before tests
+        id: reuse_seen
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_linux_arm64 == 'all') && 'full' || 'selected' }}
+        run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_linux_arm64 --input-hash --seen
+      - name: ${{ steps.reuse_seen.outputs.key }}
+        if: steps.reuse_seen.outputs.key != ''
+        shell: bash
+        run: "true"
+      - name: Check this leg's earlier pass
+        id: leg_reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_linux_arm64 == 'all') && 'full' || 'selected' }}
+          REUSE_LEG_PYTHON: ${{ matrix.python-version }}
+        run: python "$RUNNER_TEMP/reuse_pass.py" --leg-reuse pytest_linux_arm64 --leg-python "$REUSE_LEG_PYTHON" --input-hash
       - name: Run Linux ARM64 pytest
         id: run_pytest
         shell: bash
@@ -449,17 +554,18 @@ jobs:
           SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_linux_arm64 }}
           PYTEST_ARGS: ${{ inputs.pytest_args }}
           PYTHONUTF8_ZERO: "false"
+        if: steps.leg_reuse.outputs.reused != 'true'
         run: python "$RUNNER_TEMP/run_os_pytest.py" --run --os linux
       - name: Compute reuse fingerprint
         id: reuse_key
-        if: steps.run_pytest.outcome == 'success'
+        if: steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true'
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
           REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_linux_arm64 == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_linux_arm64 --input-hash
       - name: ${{ steps.reuse_key.outputs.key }}
-        if: steps.run_pytest.outcome == 'success' && steps.reuse_key.outputs.key != ''
+        if: (steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true') && steps.reuse_key.outputs.key != ''
         shell: bash
         run: "true"
 
@@ -469,9 +575,11 @@ jobs:
         env:
           LEG: ${{ matrix.os }}-${{ matrix.python-version }}
           OUTCOME: ${{ steps.run_pytest.outcome }}
+          REUSED: ${{ steps.leg_reuse.outputs.reused }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
+          if [ "${REUSED:-}" = "true" ]; then OUTCOME=success; fi
           printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.outcome"
       - name: upload leg outcome
         if: always()

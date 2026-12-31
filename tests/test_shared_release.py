@@ -353,6 +353,8 @@ class FakeApi:
         p = path.split("?")[0]
         if p == f"/repos/{REPO}/actions/runs":
             return {"workflow_runs": self.recent}
+        if "/actions/workflows/" in p and p.endswith("/runs"):
+            return {"workflow_runs": self.recent}
         if p.startswith(f"/repos/{REPO}/actions/runs/"):
             return self.runs[p.rsplit("/", 1)[1]]
         if p.endswith("/check-runs"):

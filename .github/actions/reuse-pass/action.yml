@@ -32,6 +32,12 @@ inputs:
   scope-mode:
     description: Scope mode for v2 keys (selected, full, or mapped).
     default: selected
+  job-python-versions:
+    description: >
+      JSON object of job name to the Python minor version that job runs, for
+      example {"pytest_py310": "3.10", "pytest_py311": "3.11"}. One lookup then
+      covers every Python version. Jobs not listed use python-version.
+    default: "{}"
   token:
     description: Read-only token for the API lookups.
     default: ${{ github.token }}
@@ -68,6 +74,7 @@ runs:
         REUSE_NEVER_BASE: ${{ inputs.never-base }}
         REUSE_INPUT_HASH: ${{ inputs.input-hash }}
         REUSE_SCOPE_MODE: ${{ inputs.scope-mode }}
+        REUSE_JOB_PYTHON_VERSIONS: ${{ inputs.job-python-versions }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         python -c "import tomllib" 2>/dev/null || python -c "import tomli" 2>/dev/null || python -m pip install --quiet tomli
