@@ -30,6 +30,11 @@ git only, no network. standard library only.
   python3 tools/check_hygiene.py --tree [--base REV] [--root DIR] [--strict]
   python3 tools/check_hygiene.py --selftest [--root DIR] [--config PATH]
 
+Optional shadow logging: --shadow-log PATH (or HYGIENE_SHADOW_LOG) appends
+redacted JSONL candidate records to a local file. --shadow-model PATH (or
+HYGIENE_SHADOW_MODEL) names a hygiene_personal_names artifact directory for
+optional scoring. Both are off by default and never change findings or exits.
+
 exits 0 by default even with findings; --strict exits 1 when any are found.
 --selftest exits 0 on a clean proof, 1 when a form is wrong, 2 when the
 fixture is missing. a git failure or bad config exits 2.
@@ -690,6 +695,7 @@ def _rev_list(root: Path, base: str, head: str) -> list[str]:
 _DEPENDABOT_ADDR = "49699333+dependabot[bot]" + "@" + "users.noreply.github.com"
 _DEPENDABOT_TRAILER = "Signed-off-by: dependabot[bot] <" + "support" + "@" + "github.com>"
 _NAME_KIND = "personal name token"
+_SHADOW = None
 
 
 def drop_dependabot_trailer(email: str, body: str) -> str:
@@ -889,8 +895,14 @@ def _located_findings(
     title: bool = False,
     deny: tuple[str, ...] = (),
     addresses: tuple[str, ...] = (),
+    shadow_source: str = "tree",
 ) -> list[Finding]:
     """locate findings without changing which kinds the original scan detects."""
+    if _SHADOW is not None:
+        try:
+            _SHADOW.collect(fallback, text, locations, allow, vocab, title, deny, addresses, shadow_source)
+        except Exception:
+            pass
     original = kinds_in_text(text, allow, vocab, title=title, deny=deny, addresses=addresses)
     if not original:
         return []
@@ -985,10 +997,12 @@ def _scan_text(
     title: bool = False,
     deny: tuple[str, ...] = (),
     addresses: tuple[str, ...] = (),
+    shadow_source: str = "tree",
 ) -> list[Finding]:
     locations = [f"{where}:{i}" for i, _ in enumerate(text.split("\n"), 1)]
     return _located_findings(
-        where, text, locations, allow, vocab, title=title, deny=deny, addresses=addresses
+        where, text, locations, allow, vocab, title=title, deny=deny, addresses=addresses,
+        shadow_source=shadow_source,
     )
 
 
@@ -1019,7 +1033,7 @@ def _commit_findings(
         message = [f"git commit {short} message:{i}" for i, _ in enumerate(original.split("\n"), 1)]
     return _located_findings(
         f"git commit {short}", body, message, allow, vocab,
-        title=True, deny=deny, addresses=cfg.addresses,
+        title=True, deny=deny, addresses=cfg.addresses, shadow_source="commit",
     )
 
 
@@ -1051,7 +1065,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
                 findings.append(Finding(kind="byte-order mark", where=f"git commit {short}: {entry.path}:1"))
         findings.extend(_located_findings(
             f"git commit {short} diff", added, [_historical(loc, short) for loc in locations],
-            allow, vocab, deny=deny, addresses=cfg.addresses,
+            allow, vocab, deny=deny, addresses=cfg.addresses, shadow_source="range",
         ))
     return findings
 
@@ -1114,7 +1128,7 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
         if mark is not None:
             findings.append(Finding(kind=f"typographic mark U+{mark:04X}", where=f"{entry.path}:{_mark_line(decoded, mark)}"))
     added, locations = _staged_added(root)
-    for item in _located_findings("staged diff", added, locations, allow, vocab, deny=deny, addresses=cfg.addresses):
+    for item in _located_findings("staged diff", added, locations, allow, vocab, deny=deny, addresses=cfg.addresses, shadow_source="staged"):
         if item.kind.startswith("typographic mark"):
             continue
         findings.append(item)
@@ -1132,8 +1146,8 @@ def scan_event(event_path: Path, allow: set[str], vocab: set[str]) -> list[Findi
     findings: list[Finding] = []
     title = str(pr.get("title") or "")
     body = str(pr.get("body") or "").replace("\r\n", "\n")
-    findings.extend(_scan_text("PR title", title, allow, vocab, title=True))
-    body_findings = _scan_text("PR body", body, allow, vocab)
+    findings.extend(_scan_text("PR title", title, allow, vocab, title=True, shadow_source="pr"))
+    body_findings = _scan_text("PR body", body, allow, vocab, shadow_source="pr")
     if event_is_dependabot(pr):
         # Upstream release notes name people; every other rule still applies.
         body_findings = [f for f in body_findings if f.kind != _NAME_KIND]
@@ -1408,7 +1422,43 @@ def run_selftest(root: Path, cfg: HygieneConfig) -> int:
 
 
 
+def _start_shadow(args, root: Path, cfg: HygieneConfig) -> None:
+    global _SHADOW
+    try:
+        log_path = args.shadow_log if args.shadow_log is not None else os.environ.get("HYGIENE_SHADOW_LOG")
+        if not log_path:
+            return
+        import importlib.util
+
+        model_path = args.shadow_model if args.shadow_model is not None else os.environ.get("HYGIENE_SHADOW_MODEL")
+        path = Path(__file__).resolve().with_name("hygiene_shadow.py")
+        spec = importlib.util.spec_from_file_location("_check_hygiene_shadow", path)
+        if spec is None or spec.loader is None:
+            return
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        import types
+
+        checker = sys.modules.get(__name__) or types.SimpleNamespace(**globals())
+        collector = module.ShadowLog(checker, log_path, model_path)
+        collector.deny = deny_words(root, cfg)
+        collector.addresses = cfg.addresses
+        _SHADOW = collector
+    except Exception:
+        _SHADOW = None
+
+
 def main(argv: list[str] | None = None) -> int:
+    global _SHADOW
+    previous = _SHADOW
+    _SHADOW = None
+    try:
+        return _main(argv)
+    finally:
+        _SHADOW = previous
+
+
+def _main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="report hygiene findings in a PR or push range")
     ap.add_argument(
         "--base",
@@ -1453,6 +1503,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="prove the scanner against the planted fixture and exit",
     )
+    ap.add_argument(
+        "--shadow-log",
+        default=None,
+        metavar="PATH",
+        help="append opt-in redacted personal-name candidate JSONL to a local file (default: HYGIENE_SHADOW_LOG, else off); never changes findings or exit code",
+    )
+    ap.add_argument(
+        "--shadow-model",
+        default=None,
+        metavar="PATH",
+        help="optional hygiene_personal_names artifact directory used only to score shadow records (default: HYGIENE_SHADOW_MODEL, else unscored)",
+    )
     args = ap.parse_args(argv)
     if not args.staged and not args.tree and not args.selftest and not args.base:
         ap.error("--base is required unless --staged, --tree or --selftest")
@@ -1463,6 +1525,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg = replace(cfg, deny_list=str(args.deny_list))
         if args.selftest:
             return run_selftest(root, cfg)
+        _start_shadow(args, root, cfg)
         if args.staged:
             base, head = "staged", "index"
             findings = scan_staged(root, cfg)
@@ -1484,6 +1547,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_hygiene: {exc}", file=sys.stderr)
         return 2
     findings = safe_findings(findings, deny_words(root, cfg))
+    if _SHADOW is not None:
+        try:
+            _SHADOW.flush(root)
+        except Exception:
+            pass
     if args.json:
         payload = {
             "base": base,
