@@ -24,7 +24,7 @@ import check_pr_text as pt
 import ci_triage
 import common_allow
 
-TOKEN = "ghp_" + "A1b2C3d4E5" * 3 + "F6g7H8"
+PLANTED_FIXTURE = "ghp_" + "A1b2C3d4E5" * 3 + "F6g7H8"
 EMAIL = "private.person" + "@" + "mail.testcorp.net"
 NAME = "".join(["Z", "or", "vath"])
 
@@ -138,11 +138,11 @@ class HygieneLocations(unittest.TestCase):
         return code, [(f["kind"], f["where"]) for f in json.loads(output)["findings"]]
 
     def test_history_reports_each_file_line_and_commit_without_secrets(self):
-        self.write("a.txt", f"first\nsecond\nvalue {TOKEN}\nfourth\ncontact {EMAIL}\n")
-        self.write("with space.txt", f"clean\n++ added text\nalso {TOKEN}\n")
+        self.write("a.txt", f"first\nsecond\nvalue {PLANTED_FIXTURE}\nfourth\ncontact {EMAIL}\n")
+        self.write("with space.txt", f"clean\n++ added text\nalso {PLANTED_FIXTURE}\n")
         quoted = 'quote"name.txt'
         if os.name != "nt":
-            self.write(quoted, f"clean\n{TOKEN}\n")
+            self.write(quoted, f"clean\n{PLANTED_FIXTURE}\n")
         head = self.commit(f"add data\n\ncontact {EMAIL}")
         short = head[:12]
 
@@ -161,9 +161,9 @@ class HygieneLocations(unittest.TestCase):
         if os.name != "nt":
             self.assertIn(f"git commit {short}: {quoted}:2", output)
         _, json_output = self.cli("--base", self.start, "--head", head, "--json")
-        for secret in (TOKEN, EMAIL):
-            self.assertNotIn(secret, output)
-            self.assertNotIn(secret, json_output)
+        for planted_value in (PLANTED_FIXTURE, EMAIL):
+            self.assertNotIn(planted_value, output)
+            self.assertNotIn(planted_value, json_output)
 
         # A later cleanup does not remove earlier commits from the history scan.
         self.write("a.txt", "clean\n")
@@ -180,13 +180,13 @@ class HygieneLocations(unittest.TestCase):
 
     def test_staged_tree_and_event_locations(self):
         mark = chr(0x2014)
-        self.write("a.txt", f"first\nchanged {TOKEN}\nthird\nfourth {mark}\n")
+        self.write("a.txt", f"first\nchanged {PLANTED_FIXTURE}\nthird\nfourth {mark}\n")
         self.git("add", "-A")
         code, output = self.cli("--staged")
         self.assertEqual(code, 1)
         self.assertIn("credential shape (github-pat) in a.txt:2", output)
         self.assertIn("typographic mark U+2014 in a.txt:4", output)
-        self.assertNotIn(TOKEN, output)
+        self.assertNotIn(PLANTED_FIXTURE, output)
 
         event = self.base / "event.json"
         event.write_text(json.dumps({"pull_request": {
@@ -198,27 +198,27 @@ class HygieneLocations(unittest.TestCase):
         self.assertIn(("email outside placeholder domains", "PR body:2"), found)
 
         code, output = self.cli("--tree", "--event", str(event))
-        self.assertNotIn(TOKEN, output)
+        self.assertNotIn(PLANTED_FIXTURE, output)
         self.assertNotIn(EMAIL, output)
 
     def test_multiline_secret_and_sensitive_filename_are_not_lost(self):
-        secret = "A1b2C3d4E5" * 3
-        self.write("a.txt", "first\nsecond\nthird\nfourth\nTOKEN =\n" + secret + "\n")
-        self.write(f"{EMAIL}.txt", f"{TOKEN}\n")
+        planted_value = "A1b2C3d4E5" * 3
+        self.write("a.txt", "first\nsecond\nthird\nfourth\nTOKEN =\n" + planted_value + "\n")
+        self.write(f"{EMAIL}.txt", f"{PLANTED_FIXTURE}\n")
         self.git("add", "-A")
         code, output = self.cli("--staged")
         self.assertEqual(code, 1)
         self.assertIn("credential shape (high-entropy-secret-assign) in a.txt:5", output)
         self.assertIn("<redacted path>:1", output)
         self.assertNotIn(EMAIL, output)
-        self.assertNotIn(secret, output)
-        self.assertNotIn(TOKEN, output)
+        self.assertNotIn(planted_value, output)
+        self.assertNotIn(PLANTED_FIXTURE, output)
 
     def test_crlf_and_multiple_hunks_keep_git_line_numbers(self):
         self.write("a.txt", "".join(f"line {i}\n" for i in range(1, 11)))
         base = self.commit("prepare lines")
         lines = [f"line {i}\r\n" for i in range(1, 11)]
-        lines[1] = f"changed {TOKEN}\r\n"
+        lines[1] = f"changed {PLANTED_FIXTURE}\r\n"
         lines[8] = f"changed {EMAIL}\r\n"
         self.write("a.txt", "".join(lines))
         head = self.commit("change lines")
@@ -252,7 +252,7 @@ class HygieneLocations(unittest.TestCase):
         self.write(
             "b.txt",
             f"this uses the {NAME} component\n"
-            f"this uses the Verifier component {TOKEN}\n"
+            f"this uses the Verifier component {PLANTED_FIXTURE}\n"
             f"this uses the Manifest component {EMAIL}\n"
             f"this uses the Daemon component {home}\n",
         )
@@ -266,8 +266,8 @@ class HygieneLocations(unittest.TestCase):
             f"home path with a login name in git commit {bad[:12]}: b.txt:4",
         ):
             self.assertIn(expected, output)
-        for secret in (NAME, TOKEN, EMAIL, home):
-            self.assertNotIn(secret, output)
+        for planted_value in (NAME, PLANTED_FIXTURE, EMAIL, home):
+            self.assertNotIn(planted_value, output)
 
         self.write("c.txt", "this uses the Governor component\n")
         denied = self.commit("add denied term")
@@ -277,7 +277,7 @@ class HygieneLocations(unittest.TestCase):
 
         with mock.patch.object(cp, "mill_root", lambda: self.root):
             self.assertTrue(pt.scan([("PR #1 body", f"this uses the {NAME} component")]))
-            self.assertTrue(pt.scan([("PR #1 body", f"this uses the Verifier component {TOKEN}")]))
+            self.assertTrue(pt.scan([("PR #1 body", f"this uses the Verifier component {PLANTED_FIXTURE}")]))
 
     def pr_cli(self, command, event_name, event, mode="strict"):
         path = self.base / "event.json"
