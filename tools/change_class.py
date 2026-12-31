@@ -222,8 +222,8 @@ def is_ordinary_doc(path: str) -> bool:
         return False
     if "/" not in low and low in PACKAGED_DOCS:
         return False
-    if low.startswith("docs/protocol/"):
-        return False  # protocol docs feed the spin checks
+    if low.startswith("verify/spin/") or low.startswith("docs/protocol"):
+        return False  # spin and protocol docs feed the spin checks
     if low.startswith(("docs/", "doc/")):
         return True
     return low.endswith(DOC_SUFFIXES)
@@ -313,6 +313,7 @@ def apply_narrowing(
     spin = narrow_spin_only(out, files, sel_cfg)
     if spin is not out:
         spin["change_class"] = "spin"
+        spin["docs_only"] = False
         return spin
     return out
 
@@ -388,6 +389,24 @@ CORE_JOBS: frozenset[str] = frozenset({
     "pytest_windows",
     "pytest_macos",
     "pytest_linux_arm64",
+    "codeql_python",
+    "codeql_actions",
+    "pack",
+    "actionlint",
+    "validator",
+    "core_gate",
+})
+
+# Subset of CORE_JOBS actually implemented as jobs in .github/workflows/ci-core.yml.
+CORE_IMPLEMENTED_JOBS: frozenset[str] = frozenset({
+    "select",
+    "reuse",
+    "hygiene",
+    "hidden_code",
+    "pytest",
+    "pytest_py311",
+    "pytest_py313",
+    "pytest_windows",
     "codeql_python",
     "codeql_actions",
     "pack",

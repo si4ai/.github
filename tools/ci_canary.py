@@ -112,7 +112,22 @@ def check_pr_edit_isolated(
 def check_push_reuse_zero(
     fetch: Callable[[str], Any], repo: str, merge_sha: str
 ) -> dict[str, Any]:
-    """check that a post-merge push to main passed ci_gate with 0 test reruns."""
+    """check that a post-merge push to main passed ci_gate with 0 test reruns.
+
+    Repos without a merge queue have no merge_group ci.yml run for merge_sha;
+    report N/A (no merge queue) instead of failing red.
+    """
+    mq_data = fetch(f"/repos/{repo}/actions/runs?head_sha={merge_sha}&event=merge_group&per_page=20")
+    mq_runs = [
+        r for r in (list((mq_data or {}).get("workflow_runs") or []) if isinstance(mq_data, dict) else [])
+        if Path(str(r.get("path") or "")).name == "ci.yml"
+    ]
+    if not mq_runs:
+        return {
+            "name": "push_reuse_zero",
+            "status": "N/A",
+            "detail": f"N/A (no merge queue): no merge_group ci.yml run for {merge_sha[:12]}",
+        }
     runs_data = fetch(f"/repos/{repo}/actions/runs?head_sha={merge_sha}&event=push&per_page=20")
     runs = [
         r for r in (list((runs_data or {}).get("workflow_runs") or []) if isinstance(runs_data, dict) else [])

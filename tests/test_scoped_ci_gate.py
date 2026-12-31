@@ -152,7 +152,8 @@ class TestGatePlanScopedSelection(unittest.TestCase):
             d = Path(td)
             (d / "src" / "pkg").mkdir(parents=True)
             res_empty = gp.select_for_changes(["src/pkg/core.py"], d, test_selector=lambda _: [])
-            self.assertEqual(res_empty["pytest_mode"], "none")
+            self.assertEqual(res_empty["pytest_mode"], "full")
+            self.assertEqual(res_empty["flags"]["pytest"], "true")
             self.assertIn("0 tests", res_empty["pytest_fallback_reason"])
 
             def boom(_):

@@ -661,6 +661,7 @@ jobs:
           path: .si4ai-github
           persist-credentials: false
       - name: download per-leg OS status
+        id: download_legs
         if: always()
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -675,4 +676,5 @@ jobs:
           PRESELECTED: ${{ inputs.preselected }}
           LEGS_DIR: ${{ runner.temp }}/os-legs
           PYTHON_VERSIONS: ${{ inputs.python_versions }}
+          DOWNLOAD_LEGS_OUTCOME: ${{ steps.download_legs.outcome }}
         run: python .si4ai-github/tools/run_os_pytest.py --judge

@@ -287,9 +287,16 @@ and shared pins that cannot be compared all keep the broader plan.
   Tests a repo maps to a doc in `[path_map]` still run.
 - Spin-only: `verify/spin/**` plans the spin/protocol jobs and their mapped
   tests, not CodeQL or packaging.
-- Zero selected tests: when the selector ran and named no tests, pytest does
-  not silently become the full suite. Full-scope runs (push to `main`, release
-  folds) still run the full suite.
+- Zero selected tests: when a code bucket is touched and `rco tests` returns
+  zero tests, `gate_plan.py` falls back to full `pytest` (Python 3.10 on
+  ordinary PRs, full 3.10/3.11/3.13 matrix when `python_matrix_full=true`).
+  Non-code changes (docs-only, pin-only, or OS-no-tests) keep `pytest_mode=none`.
+- Policy #1 red-`main` ownership: if a Python 3.11 or 3.13-only break surfaces
+  on `main` after passing single-version 3.10 PR CI, **Builder** owns fixing
+  the red `main` branch promptly.
+- Hygiene shadow scorer: the personal-name hygiene classifier runs in
+  **shadow-only** mode (advisory logging, never gating) until parity is proven
+  on `the-mill` pack data.
 
 `tools/check_pins.py` is a blocking check, so it is precision-biased: it fails
 only when a `si4ai/.github` reference is not one shared full commit SHA.
