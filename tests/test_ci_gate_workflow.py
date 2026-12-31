@@ -71,16 +71,16 @@ class GateWorkflow(unittest.TestCase):
 
     def test_plans(self) -> None:
         card = gp.plan({}, PR, CFG)
-        self.assertEqual(card, ["codeql", "hidden_code", "hygiene", "role_trailer"])
+        self.assertEqual(card, ["codeql", "core_fixture", "hidden_code", "hygiene", "role_trailer"])
         main = gp.plan({"fixtures": "true"}, dict(PR, PR_BASE_REF="main"), CFG)
         for job in ("fixtures", "fixtures_windows"):
             self.assertIn(job, main)
         # si4ai/.github merges into main on green CI, with no Validator Pass.
         self.assertNotIn("validator", main)
         queue = gp.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"}, CFG)
-        self.assertEqual(queue, ["codeql", "fixtures_windows", "hidden_code", "hygiene", "role_trailer"])
+        self.assertEqual(queue, ["codeql", "core_fixture", "fixtures_windows", "hidden_code", "hygiene", "role_trailer"])
         push = gp.plan({}, {"EVENT_NAME": "push"}, CFG)
-        self.assertEqual(push, ["codeql", "hidden_code", "hygiene", "role_trailer"])
+        self.assertEqual(push, ["codeql", "core_fixture", "hidden_code", "hygiene", "role_trailer"])
 
     def test_green_only_when_results_match_the_plan(self) -> None:
         planned = gp.plan({"fixtures": "true"}, PR, CFG)

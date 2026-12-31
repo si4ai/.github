@@ -1,15 +1,7 @@
-"""si4ai: thin dispatcher for the shared si4ai/.github tools (card 1652).
+"""si4ai: thin dispatcher for shared si4ai/.github tools (ship, validate, ci).
 
-Verbs (v1):
-  si4ai ship [release_ship.py args]                 runs tools/release_ship.py
-  si4ai validate preflight [validator_preflight.py args]
-  si4ai validate post [validator_post.py args]
-  si4ai ci triage [ci_triage.py args]               runs tools/ci_triage.py
-
-Defaults: GH_TOKEN is minted once through the desk token helper when unset;
-the command runs under tw (output cap on) unless it already runs inside tw;
-errors are loud and say what to fix; one public-safe receipt line
-(tool, version, head_sha) is written to stderr.
+Mints GH_TOKEN when unset, wraps under tw unless already inside tw, and writes
+one public-safe receipt line (tool, version, head_sha) to stderr.
 """
 from __future__ import annotations
 
@@ -32,11 +24,11 @@ ROLE_RE = re.compile(r"^si4ai-([a-z0-9][a-z0-9-]*)\[bot\]$")
 USAGE = """usage: si4ai ship [release_ship.py args...]
        si4ai validate preflight [validator_preflight.py args...]
        si4ai validate post [validator_post.py args...]
-       si4ai ci triage [<run-id> | --pr N] [options...]
+       si4ai ci triage|check-drift|canary [options...]
 
 si4ai ship      run tools/release_ship.py (shared release phases)
 si4ai validate  run tools/validator_preflight.py or tools/validator_post.py
-si4ai ci        run tools/ci_triage.py (compact CI failure digest)
+si4ai ci        run CI tools (triage, check-drift, canary)
 """
 
 
@@ -143,11 +135,17 @@ def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
     if argv and argv[0] == "ship":
         return "ship", find_tools() / SCRIPTS[("ship",)], argv[1:]
     if argv and argv[0] == "ci":
+        ci_map = {"triage": "ci_triage.py", "check-drift": "check_drift.py", "canary": "ci_canary.py"}
         rest = argv[1:]
-        if rest and rest[0] not in ("triage", "-h", "--help"):
-            hint = " Did you mean 'triage'?" if difflib.get_close_matches(rest[0], ["triage"], n=1) else ""
-            raise CliError(f"si4ai ci: expected triage, got {rest[0]}.{hint} Run 'si4ai ci --help'.")
-        return "ci", find_tools() / "ci_triage.py", rest
+        if not rest or rest[0] in ("-h", "--help"):
+            print(USAGE + "\nci steps: triage, check-drift, canary (all support --json)")
+            receipt("ci")
+            return 0
+        if rest[0] not in ci_map:
+            near = difflib.get_close_matches(rest[0], list(ci_map), n=1)
+            hint = f" Did you mean '{near[0]}'?" if near else ""
+            raise CliError(f"si4ai ci: expected {', '.join(ci_map)}, got {rest[0]}.{hint}")
+        return "ci", find_tools() / ci_map[rest[0]], (rest if rest[0] == "triage" else rest[1:])
     if argv and argv[0] == "validate":
         rest = argv[1:]
         if rest and rest[0] in ("preflight", "post"):

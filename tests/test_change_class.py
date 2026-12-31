@@ -234,12 +234,14 @@ class TestOsPlanAndTemplate(unittest.TestCase):
         self.assertEqual(cc.drop_empty_os_jobs(jobs, manual), jobs)
 
     def test_template_has_no_duplicate_package_job(self) -> None:
-        text = (ROOT / "workflow-templates" / "ci.yml").read_text(encoding="utf-8")
-        self.assertNotIn("\n  package:\n", text)
-        self.assertIn("\n  pack:\n", text)
-        self.assertIn("tools/check_pins.py", text)
-        self.assertIn("run_os_pytest.py --select", text)
-        self.assertIn("preselected:", text)
+        tmpl = (ROOT / "workflow-templates" / "ci.yml").read_text(encoding="utf-8")
+        core = (ROOT / ".github" / "workflows" / "ci-core.yml").read_text(encoding="utf-8")
+        self.assertNotIn("\n  package:\n", tmpl)
+        self.assertIn("ci-core.yml@<PINNED_SHA>", tmpl)
+        self.assertNotIn("\n  package:\n", core)
+        self.assertIn("\n  pack:\n", core)
+        self.assertIn("tools/check_pins.py", core)
+        self.assertIn("run_os_pytest.py --select", core)
 
     def test_pytest_os_skips_its_select_when_preselected(self) -> None:
         text = (ROOT / ".github" / "workflows" / "pytest_os.yml").read_text(encoding="utf-8")

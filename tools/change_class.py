@@ -375,3 +375,74 @@ def rco_selector(root: Path, env: dict[str, str]):
         return [str(t) for t in (report.get("tests") or []) if str(t).split("::", 1)[0].endswith(".py")]
 
     return select
+
+# Core jobs owned by the shared .github/workflows/ci-core.yml workflow.
+CORE_JOBS: frozenset[str] = frozenset({
+    "select",
+    "reuse",
+    "hygiene",
+    "hidden_code",
+    "pytest",
+    "pytest_py311",
+    "pytest_py313",
+    "pytest_windows",
+    "pytest_macos",
+    "pytest_linux_arm64",
+    "codeql_python",
+    "codeql_actions",
+    "pack",
+    "actionlint",
+    "validator",
+    "core_gate",
+})
+
+PYTHON_MATRIX_GLOBS: tuple[str, ...] = (
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "requirements*.txt",
+    "requirements/*.txt",
+    "poetry.lock",
+    "uv.lock",
+    "pdm.lock",
+    "Pipfile.lock",
+    "tools/ci-lock/*",
+)
+
+DEFAULT_PYTHON_MATRIX_JOBS: tuple[str, ...] = ("pytest_py311", "pytest_py313")
+
+
+def is_python_matrix_trigger(files: list[str]) -> bool:
+    """True when any changed file alters packaging, dependencies, or lockfiles."""
+    from fnmatch import fnmatch
+
+    for raw in files:
+        rel = raw.strip().removeprefix("./")
+        if not rel:
+            continue
+        if any(fnmatch(rel, pat) for pat in PYTHON_MATRIX_GLOBS):
+            return True
+    return False
+
+
+def needs_full_python_matrix(flags: dict[str, str], env: dict[str, str]) -> bool:
+    """policy #1: Python 3.10 only on ordinary release/* PRs; full 3.10/3.11/3.13
+    matrix on dependency/pyproject/lockfile edits, release folds into main,
+    main merge_group/push, and scheduled or manual workflow_dispatch runs.
+    """
+    if str(flags.get("python_matrix_full", "")).lower() == "true":
+        return True
+    event = (env.get("EVENT_NAME") or "").strip()
+    if event in ("schedule", "workflow_dispatch"):
+        return True
+    base_ref = (env.get("PR_BASE_REF") or "").removeprefix("refs/heads/").strip()
+    head_ref = (env.get("PR_HEAD_REF") or "").removeprefix("refs/heads/").strip()
+    if event == "pull_request" and base_ref == "main" and head_ref.startswith("release/"):
+        return True
+    mq_base = (env.get("MQ_BASE_REF") or "").removeprefix("refs/heads/").strip()
+    if event == "merge_group" and mq_base == "main":
+        return True
+    gh_ref = (env.get("GITHUB_REF") or "").removeprefix("refs/heads/").strip()
+    if event == "push" and gh_ref == "main":
+        return True
+    return False

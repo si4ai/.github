@@ -239,7 +239,6 @@ class PolicyNeverSkips(unittest.TestCase):
             {"EVENT_NAME": "workflow_dispatch"},
             {"EVENT_NAME": "pull_request_target"},
             {"EVENT_NAME": "schedule"},
-            {"PR_BASE_REF": "main"},
             {"PR_BASE_REF": ""},
             {"PR_HEAD_REPO": "someone/example"},
         ]

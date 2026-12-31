@@ -83,8 +83,14 @@ class SeparateWorkflows(unittest.TestCase):
         for ci, _ in self.pairs:
             with self.subTest(ci=ci):
                 self.assertEqual(job(ci, "pr_text"), "")
-                self.assertIn("scan_pr_text: false", job(ci, "hygiene"))
-                self.assertIn("gate_plan.py plan --separate-pr-text", job(ci, "select"))
+                if ci == "workflow-templates/ci.yml":
+                    self.assertIn("ci-core.yml@<PINNED_SHA>", job(ci, "core"))
+                    core_path = ".github/workflows/ci-core.yml"
+                    self.assertNotIn("check_pr_text.py", job(core_path, "hygiene"))
+                    self.assertIn("plan --separate-pr-text", job(core_path, "select"))
+                else:
+                    self.assertIn("scan_pr_text: false", job(ci, "hygiene"))
+                    self.assertIn("gate_plan.py plan --separate-pr-text", job(ci, "select"))
                 gate = job(ci, "ci_gate")
                 self.assertIn("check_pr_text.py current --hygiene", gate)
                 self.assertIn("github.event_name == 'merge_group'", gate)

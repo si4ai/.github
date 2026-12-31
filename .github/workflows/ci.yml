@@ -195,6 +195,28 @@ jobs:
       statuses: read
     uses: ./.github/workflows/validator.yml
 
+  # Permanent Layer 2 live runner fixture: exercises ./.github/workflows/ci-core.yml
+  # on Linux (Python 3.10) and Windows (on PR/merge_group/push into main) so every
+  # future CI change is proven live before any product repo pins it.
+  core_fixture:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'core_fixture')
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      statuses: read
+      security-events: write
+    uses: ./.github/workflows/ci-core.yml
+    with:
+      check_drift: false
+      run_windows: true
+      python_versions: '["3.10"]'
+      gate_config: ci/core-fixture-gate.toml
+      pytest_args: tests/test_ci_core_fixture.py
+      install_extra: ""
+
   # Red unless select succeeded, every planned job is success and every
   # other job is skipped (tools/gate_plan.py judge). Runs on cancel too, so
   # a cancelled run never leaves a stale green.
@@ -208,6 +230,7 @@ jobs:
       - hidden_code
       - codeql
       - validator
+      - core_fixture
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -229,11 +229,12 @@ class TestOsPytestDeferralAndWorkflows(unittest.TestCase):
         self.assertIn("inputs.languages != '[]'", cq)
 
         ci_tmpl = (ROOT / "workflow-templates" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("codeql_python:", ci_tmpl)
-        self.assertIn("codeql_actions:", ci_tmpl)
-        self.assertIn("defer_unavailable: true", ci_tmpl)
+        ci_core = (ROOT / ".github" / "workflows" / "ci-core.yml").read_text(encoding="utf-8")
+        self.assertIn("ci-core.yml@<PINNED_SHA>", ci_tmpl)
         self.assertIn("workflow_dispatch:", ci_tmpl)
-        self.assertIn("input-hash: \"true\"", ci_tmpl)
+        self.assertIn("codeql_python:", ci_core)
+        self.assertIn("codeql_actions:", ci_core)
+        self.assertIn("REUSE_INPUT_HASH: \"true\"", ci_core)
 
         props = json.loads((ROOT / "workflow-templates" / "ci.properties.json").read_text(encoding="utf-8"))
         self.assertEqual(props["name"], "si4ai change-scoped CI")

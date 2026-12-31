@@ -1,0 +1,922 @@
+# Shared reusable core CI workflow for si4ai Python repositories.
+#
+# Caller repos keep a thin .github/workflows/ci.yml (~35 lines) that calls this
+# workflow at a pinned 40-char commit SHA, adds any repo-specific custom jobs
+# (e.g. sql_book, protocol_conformance, offline), and finishes with ci_gate.
+#
+# Approved policies enforced here:
+#   - Fast pre-CI gate: hygiene (strict, all commits), hidden_code, check_pins,
+#     and check_drift run up front alongside select/reuse; heavy jobs never
+#     start if pre-CI fails.
+#   - Policy #1: Python 3.10 is the default single Linux PR version on ordinary
+#     release/* PRs; full 3.10/3.11/3.13 matrix runs on pyproject/dependency/
+#     lockfile edits, release folds into main, main push/merge_group, and
+#     scheduled or manual workflow_dispatch runs.
+#   - Policy #2: post-merge push uses the same deterministic scope_mode as
+#     merge_group so identical green trees reuse with 0 test reruns.
+#   - Policy #3: direct same-repo PRs targeting main may reuse matching passes;
+#     fork PRs are always refused (fail closed).
+name: ci-core
+
+on:
+  workflow_call:
+    inputs:
+      dist_name:
+        description: distribution name passed to check_pack.py (empty skips pack)
+        type: string
+        required: false
+        default: ""
+      cli:
+        description: CLI binary name verified by check_pack.py
+        type: string
+        required: false
+        default: ""
+      packages:
+        description: Top-level package name(s) verified by check_pack.py
+        type: string
+        required: false
+        default: ""
+      install_extra:
+        description: Optional extra installed for pytest (e.g. dev; empty installs '.')
+        type: string
+        required: false
+        default: dev
+      suite:
+        description: manual suite override from workflow_dispatch (auto, all, or job name)
+        type: string
+        required: false
+        default: auto
+      os_scope:
+        description: manual OS test scope (selected or full)
+        type: string
+        required: false
+        default: selected
+      python_versions:
+        description: JSON array of Python versions for Windows matrix runs
+        type: string
+        required: false
+        default: '["3.10", "3.13"]'
+      run_windows:
+        description: enable Windows pytest selection and execution
+        type: boolean
+        required: false
+        default: true
+      check_drift:
+        description: Run deterministic CI drift check during select
+        type: boolean
+        required: false
+        default: true
+      gate_config:
+        description: Path to gate.toml inside the caller repo
+        type: string
+        required: false
+        default: ci/gate.toml
+      pytest_args:
+        description: Optional extra pytest target/args (used by live fixtures)
+        type: string
+        required: false
+        default: ""
+    outputs:
+      plan:
+        description: JSON array of planned job names for this commit
+        value: ${{ jobs.select.outputs.plan }}
+      scope_mode:
+        description: computed v2 reuse scope mode (selected, mapped, or full)
+        value: ${{ jobs.select.outputs.scope_mode }}
+      pytest_mode:
+        description: selected pytest mode (none, smoke, mapped, selected, full)
+        value: ${{ jobs.select.outputs.pytest_mode }}
+      selected_tests:
+        description: JSON array of selected Linux pytest targets
+        value: ${{ jobs.select.outputs.selected_tests }}
+      reuse_passed:
+        description: JSON map of job name to reused pass URL
+        value: ${{ jobs.reuse.outputs.passed }}
+      reuse_keys:
+        description: JSON map of job name to v2 fingerprint key
+        value: ${{ jobs.reuse.outputs.keys }}
+      pre_ci_ok:
+        description: "'true' when select, hygiene, and hidden_code all passed (or were skipped as unplanned)"
+        value: ${{ jobs.core_gate.outputs.pre_ci_ok }}
+      core_ok:
+        description: "'true' when core_gate judged all planned core jobs green"
+        value: ${{ jobs.core_gate.outputs.ok }}
+
+permissions: {}
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      pytest_mode: ${{ steps.sel.outputs.pytest_mode }}
+      selected_tests: ${{ steps.sel.outputs.selected_tests }}
+      scope_mode: ${{ steps.scope.outputs.scope_mode }}
+      change_class: ${{ steps.sel.outputs.change_class }}
+      python_matrix_full: ${{ steps.sel.outputs.python_matrix_full }}
+      os_selected: ${{ steps.os.outputs.os_selected }}
+      os_run_windows: ${{ steps.os.outputs.run_windows }}
+      os_mode_windows: ${{ steps.os.outputs.mode_windows }}
+      os_tests_windows: ${{ steps.os.outputs.tests_windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install rco before Linux and OS test selection
+        id: rco_setup
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/rco-venv"
+          "$RUNNER_TEMP/rco-venv/bin/pip" install --quiet "repo-context-optimizer==0.4.10"
+          echo "$RUNNER_TEMP/rco-venv/bin" >> "$GITHUB_PATH"
+      - name: determine changed files and select flags
+        id: sel
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+        run: |
+          set -euo pipefail
+          BASE=""
+          HEAD="HEAD"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            BASE="$PR_BASE"; HEAD="$PR_HEAD"
+          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MQ_BASE" ]; then
+            BASE="$MQ_BASE"; HEAD="$MQ_HEAD"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            BASE="$PUSH_BEFORE"; HEAD="$PUSH_AFTER"
+          fi
+          if [ -n "$BASE" ]; then
+            CHANGED_FILES="$(git diff --name-only --no-renames "$BASE...$HEAD" || true)"
+          else
+            CHANGED_FILES="$(git ls-files)"
+          fi
+          export CHANGED_FILES
+          python3 .si4ai-github/tools/gate_plan.py select
+      - name: Check shared pin consistency
+        shell: bash
+        run: python3 .si4ai-github/tools/check_pins.py --root .
+      - name: Check CI workflow drift
+        if: inputs.check_drift
+        shell: bash
+        run: python3 .si4ai-github/tools/check_drift.py --root .
+      - name: Select OS-relevant tests on Linux
+        id: os
+        if: inputs.run_windows
+        continue-on-error: true
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+          RUN_WINDOWS: "true"
+          RUN_MACOS: "false"
+          RUN_LINUX_ARM64: "false"
+        run: |
+          set -euo pipefail
+          RCO_PY="$RUNNER_TEMP/rco-venv/bin/python"
+          if [ ! -x "$RCO_PY" ]; then
+            RCO_PY="$(command -v python3)"
+          fi
+          RCO_PYTHON="$RCO_PY" python3 .si4ai-github/tools/run_os_pytest.py --select
+          echo "os_selected=true" >> "$GITHUB_OUTPUT"
+      - name: compute scope mode
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          GITHUB_REF: ${{ github.ref }}
+          PYTEST_MODE: ${{ steps.sel.outputs.pytest_mode }}
+        run: python3 .si4ai-github/tools/gate_plan.py scope
+      - name: Plan jobs
+        id: plan
+        shell: bash
+        env:
+          SELECTED: ${{ steps.sel.outputs.selected }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          DISPATCH_SUITE: ${{ inputs.suite }}
+          OS_RUN_WINDOWS: ${{ inputs.run_windows && steps.os.outputs.os_selected == 'true' && steps.os.outputs.run_windows || '' }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          GITHUB_REF: ${{ github.ref }}
+          GATE_CONFIG: ${{ inputs.gate_config }}
+        run: python3 .si4ai-github/tools/gate_plan.py --gate-config "$GATE_CONFIG" plan --separate-pr-text --core-matrix
+
+  # Fast pre-CI gate: runs in parallel with select at t=0.
+  # Strict across all commits; PR text is scanned separately by pr_text.yml.
+  hygiene:
+    if: >-
+      inputs.suite == '' || inputs.suite == 'auto' || inputs.suite == 'all' ||
+      contains(inputs.suite, 'hygiene')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: Strict commit-range hygiene check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+        run: |
+          set -euo pipefail
+          RANGE=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            RANGE="$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MQ_BASE" ]; then
+            RANGE="$MQ_BASE..$MQ_HEAD"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            RANGE="$PUSH_BEFORE..$PUSH_AFTER"
+          fi
+          if [ -n "$RANGE" ]; then
+            python3 .si4ai-github/tools/check_hygiene.py --root . --range "$RANGE" --strict
+          else
+            python3 .si4ai-github/tools/check_hygiene.py --root . --strict
+          fi
+
+  hidden_code:
+    if: >-
+      inputs.suite == '' || inputs.suite == 'auto' || inputs.suite == 'all' ||
+      contains(inputs.suite, 'hidden_code')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: Check hidden code
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+        run: |
+          set -euo pipefail
+          RANGE=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ]; then
+            RANGE="$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MQ_BASE" ]; then
+            RANGE="$MQ_BASE..$MQ_HEAD"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            RANGE="$PUSH_BEFORE..$PUSH_AFTER"
+          fi
+          if [ -n "$RANGE" ]; then
+            python3 .si4ai-github/tools/check_hidden_code.py --root . --range "$RANGE"
+          else
+            python3 .si4ai-github/tools/check_hidden_code.py --root .
+          fi
+
+  reuse:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'reuse')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      passed: ${{ steps.reuse.outputs.passed }}
+      keys: ${{ steps.reuse.outputs.keys }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - id: reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REUSE_JOBS: "pytest pytest_py311 pytest_py313 codeql_python codeql_actions pack pytest_windows"
+          REUSE_JOB_PYTHON_VERSIONS: '{"pytest":"3.10","pytest_py311":"3.11","pytest_py313":"3.13"}'
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: |
+          python3 .si4ai-github/tools/reuse_pass.py --jobs "$REUSE_JOBS"             --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"             --never-base ""
+
+  # Policy #1: default single Linux PR Python version is 3.10.
+  pytest:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - id: reuse_key
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: python3 .si4ai-github/tools/reuse_pass.py --key pytest --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
+      - name: Install and run pytest (Python 3.10)
+        shell: bash
+        env:
+          PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
+          SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
+          SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+          INSTALL_EXTRA: ${{ inputs.install_extra }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INSTALL_EXTRA" ]; then
+            pip install -e ".[$INSTALL_EXTRA]" || pip install -e .
+          else
+            pip install -e .
+          fi
+          if ! python3 -c "import pytest" >/dev/null 2>&1; then
+            pip install --quiet pytest
+          fi
+          if [ -n "$PYTEST_ARGS" ]; then
+            # shellcheck disable=SC2086
+            python3 -m pytest -q $PYTEST_ARGS
+            exit $?
+          fi
+          if [ "$PYTEST_MODE" = "none" ] && [ "$SCOPE_MODE" != "full" ]; then
+            echo "pytest_mode=none: selection named no tests; not running full suite"
+            exit 0
+          fi
+          if [ "$PYTEST_MODE" = "smoke" ]; then
+            python3 -m pytest -q --collect-only
+            exit $?
+          fi
+          if [ "$PYTEST_MODE" = "mapped" ] || [ "$PYTEST_MODE" = "selected" ]; then
+            python3 - <<'PY'
+          import json, os, subprocess, sys
+          tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
+          if not tests and os.environ.get("SCOPE_MODE") != "full":
+              print("0 selected tests; not running full suite")
+              sys.exit(0)
+          sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q"] + tests))
+          PY
+          else
+            python3 -m pytest -q
+          fi
+
+  pytest_py311:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py311') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_py311 == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - id: reuse_key
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: python3 .si4ai-github/tools/reuse_pass.py --key pytest_py311 --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
+      - name: Install and run pytest (Python 3.11)
+        shell: bash
+        env:
+          INSTALL_EXTRA: ${{ inputs.install_extra }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INSTALL_EXTRA" ]; then
+            pip install -e ".[$INSTALL_EXTRA]" || pip install -e .
+          else
+            pip install -e .
+          fi
+          if ! python3 -c "import pytest" >/dev/null 2>&1; then
+            pip install --quiet pytest
+          fi
+          if [ -n "$PYTEST_ARGS" ]; then
+            # shellcheck disable=SC2086
+            python3 -m pytest -q $PYTEST_ARGS
+          else
+            python3 -m pytest -q
+          fi
+
+  pytest_py313:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py313') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_py313 == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - id: reuse_key
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: python3 .si4ai-github/tools/reuse_pass.py --key pytest_py313 --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
+      - name: Install and run pytest (Python 3.13)
+        shell: bash
+        env:
+          INSTALL_EXTRA: ${{ inputs.install_extra }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INSTALL_EXTRA" ]; then
+            pip install -e ".[$INSTALL_EXTRA]" || pip install -e .
+          else
+            pip install -e .
+          fi
+          if ! python3 -c "import pytest" >/dev/null 2>&1; then
+            pip install --quiet pytest
+          fi
+          if [ -n "$PYTEST_ARGS" ]; then
+            # shellcheck disable=SC2086
+            python3 -m pytest -q $PYTEST_ARGS
+          else
+            python3 -m pytest -q
+          fi
+
+  pytest_windows:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      inputs.run_windows &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == '')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python_versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - id: leg_reuse
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+          PY_VER: ${{ matrix.python-version }}
+        run: |
+          python .si4ai-github/tools/reuse_pass.py --leg-reuse pytest_windows             --leg-python "$PY_VER" --workflow .github/workflows/ci.yml             --lock-glob "tools/ci-lock/*.txt" --never-base ""
+      - name: ${{ steps.leg_reuse.outputs.key }}
+        if: steps.leg_reuse.outputs.key != '' && steps.leg_reuse.outputs.reused != 'true'
+        shell: bash
+        run: "true"
+      - name: Install and run Windows pytest
+        if: steps.leg_reuse.outputs.reused != 'true'
+        shell: bash
+        env:
+          INSTALL_EXTRA: ${{ inputs.install_extra }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          OS_MODE: ${{ needs.select.outputs.os_mode_windows }}
+          OS_TESTS: ${{ needs.select.outputs.os_tests_windows }}
+          OS_SCOPE: ${{ inputs.os_scope }}
+          SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INSTALL_EXTRA" ]; then
+            python -m pip install -e ".[$INSTALL_EXTRA]" || python -m pip install -e .
+          else
+            python -m pip install -e .
+          fi
+          if ! python -c "import pytest" >/dev/null 2>&1; then
+            python -m pip install --quiet pytest
+          fi
+          if [ -n "$PYTEST_ARGS" ]; then
+            # shellcheck disable=SC2086
+            python -m pytest -q $PYTEST_ARGS
+            exit $?
+          fi
+          if [ "$OS_SCOPE" = "full" ] || [ "$SCOPE_MODE" = "full" ] || [ "$OS_MODE" = "full" ]; then
+            python -m pytest -q
+            exit $?
+          fi
+          python - <<'PY'
+          import json, os, subprocess, sys
+          tests = json.loads(os.environ.get("OS_TESTS") or "[]")
+          if not tests:
+              print("0 Windows tests selected; skipping full suite")
+              sys.exit(0)
+          sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q"] + tests))
+          PY
+
+  codeql_python:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_python') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').codeql_python == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - id: reuse_key
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: python3 .si4ai-github/tools/reuse_pass.py --key codeql_python --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: python
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:python"
+
+  codeql_actions:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_actions') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').codeql_actions == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - id: reuse_key
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: python3 .si4ai-github/tools/reuse_pass.py --key codeql_actions --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: actions
+          queries: security-extended
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:actions"
+
+  pack:
+    needs: [select, reuse, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      inputs.dist_name != '' &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pack') &&
+      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pack == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - id: reuse_key
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+        run: python3 .si4ai-github/tools/reuse_pass.py --key pack --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
+      - name: Build and verify package
+        shell: bash
+        env:
+          DIST_NAME: ${{ inputs.dist_name }}
+          CLI_NAME: ${{ inputs.cli }}
+          PKG_NAMES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet build
+          python3 -m build
+          args=(--dist dist --name "$DIST_NAME")
+          if [ -n "$CLI_NAME" ]; then args+=(--cli "$CLI_NAME"); fi
+          if [ -n "$PKG_NAMES" ]; then args+=(--packages "$PKG_NAMES"); fi
+          python3 .si4ai-github/tools/check_pack.py "${args[@]}"
+
+  actionlint:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'actionlint')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v actionlint >/dev/null 2>&1; then
+            actionlint
+          else
+            echo "::notice::actionlint not installed on runner; skipping"
+          fi
+
+  validator:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: check Validator Pass
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 .si4ai-github/tools/check_validator_pass.py
+
+  core_gate:
+    needs:
+      - select
+      - reuse
+      - hygiene
+      - hidden_code
+      - pytest
+      - pytest_py311
+      - pytest_py313
+      - pytest_windows
+      - codeql_python
+      - codeql_actions
+      - pack
+      - actionlint
+      - validator
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      ok: ${{ steps.judge.outputs.ok }}
+      pre_ci_ok: ${{ steps.pre.outputs.pre_ci_ok }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: Record pre-CI status
+        id: pre
+        shell: bash
+        env:
+          SEL_RES: ${{ needs.select.result }}
+          HYG_RES: ${{ needs.hygiene.result }}
+          HID_RES: ${{ needs.hidden_code.result }}
+        run: |
+          if [ "$SEL_RES" = "success" ] && { [ "$HYG_RES" = "success" ] || [ "$HYG_RES" = "skipped" ]; } && { [ "$HID_RES" = "success" ] || [ "$HID_RES" = "skipped" ]; }; then
+            echo "pre_ci_ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pre_ci_ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Judge core plan
+        id: judge
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLAN: ${{ needs.select.outputs.plan }}
+          REUSED: ${{ needs.reuse.outputs.passed }}
+          REUSE_KEYS: ${{ needs.reuse.outputs.keys }}
+          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+          REUSE_NEVER_BASE: ""
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if python3 .si4ai-github/tools/gate_plan.py judge --core-only; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
