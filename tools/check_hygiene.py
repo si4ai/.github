@@ -41,7 +41,10 @@ import json
 import re
 import subprocess
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - python 3.10
+    import tomli as tomllib  # type: ignore[no-redef]
 import os
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -192,6 +193,23 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", tmpl)
         self.assertIn("si4ai/.github/.github/workflows/pytest_os.yml@", tmpl)
 
+
+
+
+    def test_main_accepts_judge_and_select_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            env = {
+                **os.environ,
+                "NEEDS_JSON": json.dumps({"run": {"result": "success"}}),
+                "DEFER_UNAVAILABLE": "true",
+                "LEGS_DIR": "",
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                rc = rop.main(["--judge", "--repo", tmp])
+            self.assertEqual(rc, 0)
+            self.assertTrue(summary.exists())
 
 if __name__ == "__main__":
     unittest.main()

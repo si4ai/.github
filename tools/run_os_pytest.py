@@ -489,6 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--select", action="store_true", help="select tests per target os")
     group.add_argument("--run", action="store_true", help="run pytest for one target os")
+    group.add_argument("--judge", action="store_true", help="judge os pytest legs and gate status")
     parser.add_argument("--os", dest="os_name", choices=("windows", "macos", "linux"))
     parser.add_argument("--repo", default=".", help="repository root (default: .)")
     args = parser.parse_args(argv)
