@@ -24,8 +24,8 @@ inputs:
     description: Glob of the lock or constraints files the jobs install from.
     default: tools/ci-lock/*.txt
   never-base:
-    description: A pull request onto this branch never skips (except release/* folds with scope-mode=full).
-    default: main
+    description: Optional base branch where non-fold pull requests never skip (empty allows same-repo PR reuse on main; forks always run fresh).
+    default: ""
   input-hash:
     description: Use v2 per-job input hashing (job, input_hash, os, py_version, scope_mode).
     default: "false"

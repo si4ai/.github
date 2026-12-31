@@ -45,10 +45,12 @@ import re
 import subprocess
 import sys
 import time
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - python 3.10
-    import tomli as tomllib  # type: ignore[no-redef]
+import sys as _sys
+from pathlib import Path as _Path
+_tools_dir = str(_Path(__file__).resolve().parent)
+if _tools_dir not in _sys.path:
+    _sys.path.insert(0, _tools_dir)
+import _toml_compat as tomllib  # noqa: E402
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -509,7 +511,7 @@ def _is_fold_pr(env: dict[str, str], base: str = "main", head_prefix: str = "rel
     )
 
 
-def refusal(env: dict[str, str], never_base: str = "main", *, scope_mode: str = "") -> str:
+def refusal(env: dict[str, str], never_base: str = "", *, scope_mode: str = "") -> str:
     """Why this run may never skip anything, or '' when skipping is allowed.
 
     When scope_mode == 'full', a release fold PR into never_base (release/* -> main)
@@ -524,10 +526,12 @@ def refusal(env: dict[str, str], never_base: str = "main", *, scope_mode: str = 
     if env.get("PR_HEAD_REPO", "") != env.get("GITHUB_REPOSITORY", "x"):
         return "a pull request from a fork runs every job fresh"
     base_ref = env.get("PR_BASE_REF", "")
-    if base_ref in ("", never_base):
-        if scope_mode == "full" and never_base and _is_fold_pr(env, base=never_base):
+    if not base_ref:
+        return "a pull request onto an unknown base runs every job fresh"
+    if never_base and base_ref == never_base:
+        if scope_mode == "full" and _is_fold_pr(env, base=never_base):
             return ""
-        return "a pull request onto %s runs every job fresh" % (base_ref or "an unknown base")
+        return "a pull request onto %s runs every job fresh" % base_ref
     return ""
 
 
@@ -1228,7 +1232,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
     ap.add_argument("--jobs", default="", help="space-separated job names to look up")
     ap.add_argument("--workflow", default=".github/workflows/ci.yml")
     ap.add_argument("--lock-glob", default="tools/ci-lock/*.txt")
-    ap.add_argument("--never-base", default="main", help="a pull request onto this branch never skips")
+    ap.add_argument("--never-base", default="", help="optional base branch where non-fold PRs never skip (default: none; forks always run fresh)")
     ap.add_argument("--input-hash", action="store_true",
                     help="use v2 per-job input hashing (job, input_hash, os, py_version, scope_mode)")
     ap.add_argument("--scope-mode", default="",

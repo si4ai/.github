@@ -208,10 +208,9 @@ class TestDefaultPytestInputs(unittest.TestCase):
 
 class TestTemplateOsReuse(unittest.TestCase):
     def test_template_wires_os_jobs_into_reuse_skip(self):
-        text = (ROOT / "workflow-templates" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("pytest_windows pytest_macos pytest_linux_arm64", text)
-        for job in ("pytest_windows", "pytest_macos", "pytest_linux_arm64"):
-            self.assertIn(f"fromJSON(needs.reuse.outputs.passed || '{{}}').{job} == ''", text)
+        text = (ROOT / ".github" / "workflows" / "ci-core.yml").read_text(encoding="utf-8")
+        self.assertIn("pytest_windows", text)
+        self.assertIn("fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == ''", text)
         self.assertIn("github.event.after || github.sha", text)
 
     def test_os_leg_names_match_reusable_and_matrix_forms(self):

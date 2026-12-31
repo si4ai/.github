@@ -191,6 +191,21 @@ def cmd_preflight(
     head_sha = head_proc.stdout.strip()
     ruleset = _find_release_ruleset(args.repo, branch, logs_dir=logs_dir, runner=runner)
     ver = wc.check_version_consistency(repo_dir)
+    ci_drift: dict[str, Any] = {"checked": False, "ok": True, "pin": "", "findings": []}
+    if (repo_dir / ".github" / "workflows" / "ci.yml").is_file():
+        import check_drift  # noqa: E402 - sibling module
+
+        dr = check_drift.check(repo_dir)
+        ci_drift = {
+            "checked": True,
+            "ok": bool(dr["ok"]),
+            "pin": dr["pin"],
+            "findings": list(dr["findings"]),
+        }
+        if getattr(args, "strict_drift", False) and not ci_drift["ok"]:
+            raise wc.WorkflowError(
+                "CI workflow drift detected during preflight: " + "; ".join(ci_drift["findings"])
+            )
     return {
         "subcommand": "preflight",
         "repo": args.repo,
@@ -203,6 +218,7 @@ def cmd_preflight(
         "ruleset_present": ruleset is not None,
         "ruleset_id": ruleset.get("id") if ruleset else None,
         "version": ver,
+        "ci_drift": ci_drift,
     }
 
 

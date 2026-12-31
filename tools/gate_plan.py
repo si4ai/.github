@@ -66,10 +66,12 @@ from __future__ import annotations
 import json
 import os
 import sys
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - python 3.10
-    import tomli as tomllib  # type: ignore[no-redef]
+import sys as _sys
+from pathlib import Path as _Path
+_tools_dir = str(_Path(__file__).resolve().parent)
+if _tools_dir not in _sys.path:
+    _sys.path.insert(0, _tools_dir)
+import _toml_compat as tomllib  # noqa: E402
 from pathlib import Path
 from typing import Callable
 
@@ -84,9 +86,10 @@ QUEUE_PREFIX = "gh-readonly-queue/"
 WORKFLOW_GLOBS = (".github/workflows/**", ".github/actions/**", "workflow-templates/**")
 
 
-def load_config(root: Path) -> dict:
-    """The caller's ci/gate.toml; a missing file is an empty config, a bad one raises."""
-    path = root / CONFIG_REL
+def load_config(root: Path, config_path: str = CONFIG_REL) -> dict:
+    """The caller's gate.toml; a missing file is an empty config, a bad one raises."""
+    p = Path(config_path)
+    path = p if p.is_absolute() else (root / p)
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -266,6 +269,10 @@ def select_for_changes(
         pytest_mode = "none"
         selected_tests = []
 
+    import change_class as _cc  # noqa: E402 - sibling module
+
+    py_matrix_full = _cc.is_python_matrix_trigger(files)
+    flags["python_matrix_full"] = "true" if py_matrix_full else "false"
     return {
         "flags": flags,
         "mapped_tests": sorted(mapped_tests),
@@ -276,10 +283,45 @@ def select_for_changes(
         "workflow_only": workflow_only,
         "docs_only": docs_only,
         "codeql_languages": codeql_langs,
+        "python_matrix_full": py_matrix_full,
     }
 
 
-def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
+def compute_scope_mode(env: dict[str, str], pytest_mode: str = "") -> str:
+    """policy #2: deterministic scope_mode shared by PR, merge_group, and push.
+
+    Post-merge push uses the exact same scope rule as merge_group for the same
+    target branch, so push reuses the identical green merge_group tree instead
+    of forcing a mismatched full rerun.
+    """
+    pm = (pytest_mode or env.get("PYTEST_MODE") or "").strip()
+    if pm == "smoke":
+        return "selected"
+    event = (env.get("EVENT_NAME") or "").strip()
+    pr_base = _ref(env.get("PR_BASE_REF", ""))
+    pr_head = _ref(env.get("PR_HEAD_REF", ""))
+    if event == "pull_request" and pr_base == MAIN and pr_head.startswith(RELEASE_PREFIX):
+        return "full"
+    mq_base = _ref(env.get("MQ_BASE_REF", ""))
+    if event == "merge_group" and mq_base == MAIN:
+        return "full"
+    gh_ref = _ref(env.get("GITHUB_REF", ""))
+    if event == "push" and gh_ref == MAIN:
+        return "full"
+    if pm == "mapped":
+        return "mapped"
+    if pm == "full":
+        return "full"
+    return "selected"
+
+
+def plan(
+    flags: dict[str, str],
+    env: dict[str, str],
+    cfg: dict,
+    *,
+    core_matrix: bool = False,
+) -> list[str]:
     event = env.get("EVENT_NAME", "")
 
     # A PR title/body edit keeps the normal plan for this commit. Narrowing it
@@ -319,6 +361,16 @@ def plan(flags: dict[str, str], env: dict[str, str], cfg: dict) -> list[str]:
             if "job" in fold:
                 jobs.add(fold["job"])
             jobs |= set(fold.get("jobs", ()))
+    matrix_jobs = list(cfg.get("python_matrix") or ())
+    if core_matrix and not matrix_jobs:
+        import change_class as _cc  # noqa: E402 - sibling module
+
+        matrix_jobs = list(_cc.DEFAULT_PYTHON_MATRIX_JOBS)
+    if "pytest" in jobs and matrix_jobs:
+        import change_class as _cc  # noqa: E402 - sibling module
+
+        if _cc.needs_full_python_matrix(flags, env):
+            jobs |= set(matrix_jobs)
     return sorted(jobs)
 
 
@@ -359,7 +411,7 @@ def verify_reuse(
     if got != "success":
         return set(), [f"{reuse_job} is {got}, so no reuse skip counts as passed"]
     scope_mode = (env.get("REUSE_SCOPE_MODE") or "").strip()
-    no = rp.refusal(env, env.get("REUSE_NEVER_BASE") or "main", scope_mode=scope_mode)
+    no = rp.refusal(env, env.get("REUSE_NEVER_BASE") or "", scope_mode=scope_mode)
     if no:
         return set(), [f"{no}, so no reuse skip counts as passed"]
     probs = []
@@ -421,6 +473,43 @@ def judge(needs: dict, planned: list[str] | None, reused: set[str] | frozenset[s
     return probs
 
 
+def judge_caller(
+    needs: dict,
+    planned: list[str] | None,
+    core_ok: str,
+    core_jobs: set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Judge a thin caller ci.yml that delegates common jobs to ci-core.yml.
+
+    Checks that the core reusable workflow succeeded (core_ok == 'true' and
+    needs.core.result == 'success') and that every custom repo-specific job
+    matches the plan (planned -> success, unplanned -> skipped, and no planned
+    custom job is missing from ci_gate.needs).
+    """
+    import change_class as _cc  # noqa: E402 - sibling module
+
+    known_core = set(core_jobs) if core_jobs is not None else set(_cc.CORE_JOBS)
+    probs: list[str] = []
+    core_res = (needs.get("core") or {}).get("result")
+    if core_res != "success":
+        probs.append(f"core is {core_res}, expected success")
+    if str(core_ok).strip().lower() != "true":
+        probs.append(f"core_ok is {core_ok!r}, expected 'true'")
+    if planned is None:
+        return probs + ["core wrote no valid plan"]
+    planned_set = set(planned)
+    custom_planned = planned_set - known_core
+    custom_needs = {k: v for k, v in needs.items() if k != "core"}
+    for job in sorted(custom_planned - set(custom_needs)):
+        probs.append(f"planned custom job {job} is missing from ci_gate.needs")
+    for job in sorted(custom_needs):
+        got = (custom_needs[job] or {}).get("result")
+        want = "success" if job in custom_planned else "skipped"
+        if got != want:
+            probs.append(f"{job} is {got}, expected {want}")
+    return probs
+
+
 def _write_outputs(pairs: list[tuple[str, str]]) -> None:
     out = os.environ.get("GITHUB_OUTPUT", "")
     for name, value in pairs:
@@ -442,8 +531,20 @@ def main(argv: list[str]) -> int:
             print("usage: gate_plan.py [--root DIR] select|plan|judge", file=sys.stderr)
             return 2
         del args[i:i + 2]
+    gate_config = CONFIG_REL
+    if "--gate-config" in args:
+        i = args.index("--gate-config")
+        try:
+            gate_config = args[i + 1]
+        except IndexError:
+            print("usage: gate_plan.py [--root DIR] [--gate-config PATH] select|scope|plan|judge", file=sys.stderr)
+            return 2
+        del args[i:i + 2]
     cmd = args[0] if args else ""
     separate = cmd == "plan" and "--separate-pr-text" in args[1:]
+    core_matrix = cmd == "plan" and "--core-matrix" in args[1:]
+    core_only = cmd == "judge" and "--core-only" in args[1:]
+    caller_mode = cmd == "judge" and "--caller" in args[1:]
     if cmd == "select":
         raw_changed = os.environ.get("CHANGED_FILES", "")
         changed = [p for p in args[1:] if not p.startswith("--")]
@@ -466,11 +567,16 @@ def main(argv: list[str]) -> int:
             ("selected_tests", json.dumps(res["selected_tests"], separators=(",", ":"))),
             ("mapped_tests", json.dumps(res["mapped_tests"], separators=(",", ":"))),
             ("codeql_languages", json.dumps(res["codeql_languages"], separators=(",", ":"))),
+            ("python_matrix_full", "true" if res.get("python_matrix_full") else "false"),
         ])
+        return 0
+    if cmd == "scope":
+        mode = compute_scope_mode(dict(os.environ), os.environ.get("PYTEST_MODE", ""))
+        _write_outputs([("scope_mode", mode)])
         return 0
     if cmd == "plan":
         flags = json.loads(os.environ.get("SELECTED") or "{}")
-        jobs = plan(flags, dict(os.environ), load_config(root))
+        jobs = plan(flags, dict(os.environ), load_config(root, gate_config), core_matrix=core_matrix)
         if separate:
             jobs = [job for job in jobs if job != "pr_text"]
         import change_class as cc  # noqa: E402 - sibling module
@@ -485,15 +591,30 @@ def main(argv: list[str]) -> int:
             planned = json.loads(raw) if raw else None
         except ValueError:
             planned = None
-        reused, reuse_probs = verify_reuse(needs, planned, dict(os.environ))
-        probs = judge(needs, planned, reused) + reuse_probs
+        if caller_mode:
+            probs = judge_caller(needs, planned, os.environ.get("CORE_OK", ""))
+            print("plan:", raw or "(none)")
+            for job, info in sorted(needs.items()):
+                print(f"  {job}: {(info or {}).get('result')}")
+            for p in probs:
+                print("::error::" + p)
+            print("ci_gate:", "RED" if probs else "GREEN")
+            return 1 if probs else 0
+        effective_planned = (
+            [j for j in planned if j in needs]
+            if (core_only and planned is not None)
+            else planned
+        )
+        reused, reuse_probs = verify_reuse(needs, effective_planned, dict(os.environ))
+        probs = judge(needs, effective_planned, reused) + reuse_probs
         print("plan:", raw or "(none)")
         for job, info in sorted(needs.items()):
             note = " (passed earlier on the same fingerprint)" if job in reused else ""
             print(f"  {job}: {(info or {}).get('result')}{note}")
         for p in probs:
             print("::error::" + p)
-        print("ci_gate:", "RED" if probs else "GREEN")
+        label = "core_gate" if core_only else "ci_gate"
+        print(f"{label}:", "RED" if probs else "GREEN")
         return 1 if probs else 0
     print("usage: gate_plan.py [--root DIR] select|plan|judge", file=sys.stderr)
     return 2
