@@ -225,9 +225,10 @@ python -m pip install -e <si4ai/.github checkout>
 si4ai ship --help                 # tools/release_ship.py
 si4ai validate preflight --help   # tools/validator_preflight.py
 si4ai validate post --help        # tools/validator_post.py
+si4ai ci triage --help            # tools/ci_triage.py
 ```
 
-v1 has exactly two verbs, `ship` and `validate` (`preflight` and `test` wait for v2).
+v1 has three verbs, `ship`, `validate` and `ci` (`test` waits for v2).
 Each verb passes its arguments to the wrapped script unchanged.
 
 - Token: when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, `si4ai` mints

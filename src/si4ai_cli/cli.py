@@ -4,6 +4,7 @@ Verbs (v1):
   si4ai ship [release_ship.py args]                 runs tools/release_ship.py
   si4ai validate preflight [validator_preflight.py args]
   si4ai validate post [validator_post.py args]
+  si4ai ci triage [ci_triage.py args]               runs tools/ci_triage.py
 
 Defaults: GH_TOKEN is minted once through the desk token helper when unset;
 the command runs under tw (output cap on) unless it already runs inside tw;
@@ -12,6 +13,7 @@ errors are loud and say what to fix; one public-safe receipt line
 """
 from __future__ import annotations
 
+import difflib
 import os
 import re
 import shutil
@@ -30,9 +32,11 @@ ROLE_RE = re.compile(r"^si4ai-([a-z0-9][a-z0-9-]*)\[bot\]$")
 USAGE = """usage: si4ai ship [release_ship.py args...]
        si4ai validate preflight [validator_preflight.py args...]
        si4ai validate post [validator_post.py args...]
+       si4ai ci triage [<run-id> | --pr N] [options...]
 
 si4ai ship      run tools/release_ship.py (shared release phases)
 si4ai validate  run tools/validator_preflight.py or tools/validator_post.py
+si4ai ci        run tools/ci_triage.py (compact CI failure digest)
 """
 
 
@@ -138,6 +142,12 @@ def command_for(script: Path, args: list[str], env: dict[str, str], help_only: b
 def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
     if argv and argv[0] == "ship":
         return "ship", find_tools() / SCRIPTS[("ship",)], argv[1:]
+    if argv and argv[0] == "ci":
+        rest = argv[1:]
+        if rest and rest[0] not in ("triage", "-h", "--help"):
+            hint = " Did you mean 'triage'?" if difflib.get_close_matches(rest[0], ["triage"], n=1) else ""
+            raise CliError(f"si4ai ci: expected triage, got {rest[0]}.{hint} Run 'si4ai ci --help'.")
+        return "ci", find_tools() / "ci_triage.py", rest
     if argv and argv[0] == "validate":
         rest = argv[1:]
         if rest and rest[0] in ("preflight", "post"):
@@ -150,7 +160,7 @@ def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
         got = rest[0] if rest else "(none)"
         raise CliError(f"si4ai validate: expected preflight or post, got {got}.\n{USAGE}")
     got = argv[0] if argv else "(none)"
-    raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship and validate.\n{USAGE}")
+    raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship, validate and ci.\n{USAGE}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -158,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(USAGE, file=sys.stdout if args else sys.stderr)
         return 0 if args else 2
-    tool = args[0] if args[0] in ("ship", "validate") else ""
+    tool = args[0] if args[0] in ("ship", "validate", "ci") else ""
     try:
         resolved = resolve(args)
         if isinstance(resolved, int):
