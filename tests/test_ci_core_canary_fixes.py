@@ -73,6 +73,12 @@ class TestPackInvocationMatchesPackYml(unittest.TestCase):
         self.assertIn("pack_fixture:", core)
 
     def test_pack_fixture_package_passes_check_pack(self) -> None:
+        # The fixtures jobs run bare python without the build package; the live
+        # core_fixture / pack job installs build and runs this same check.
+        if subprocess.run(
+            [sys.executable, "-c", "import build"], capture_output=True
+        ).returncode != 0:
+            self.skipTest("build module not installed")
         src = ROOT / "tests" / "fixtures" / "pack_repo"
         self.assertTrue((src / "pyproject.toml").is_file())
         with tempfile.TemporaryDirectory() as tmp:
