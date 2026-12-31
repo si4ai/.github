@@ -864,6 +864,8 @@ jobs:
             export SI4AI_PACK_DIST=si4ai-pack-fixture
             export SI4AI_PACK_PACKAGES=si4ai_pack_fixture
             export SI4AI_PACK_SRC=src
+            # The fixture repo is synthetic, so the private-name list adds nothing here.
+            export MILL_PRIVATE_NAMES_REQUIRED=0
             cd "$fixture"
           fi
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python -m build --outdir dist .
