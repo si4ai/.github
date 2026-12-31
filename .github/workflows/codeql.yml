@@ -56,6 +56,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: (matrix.language == 'python' && inputs.run_python) || (matrix.language == 'actions' && inputs.run_actions)
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: (matrix.language == 'python' && inputs.run_python) || (matrix.language == 'actions' && inputs.run_actions)
+        with:
+          python-version: "3.12"
+      - name: Record reuse fingerprint
+        id: reuse_key
+        if: (matrix.language == 'python' && inputs.run_python) || (matrix.language == 'actions' && inputs.run_actions)
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: "full"
+          REUSE_JOB: codeql_${{ matrix.language }}
+        run: python .si4ai-github/tools/reuse_pass.py --key "$REUSE_JOB" --input-hash
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        shell: bash
+        run: "true"
       - if: (matrix.language == 'python' && inputs.run_python) || (matrix.language == 'actions' && inputs.run_actions)
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:

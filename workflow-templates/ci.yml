@@ -186,6 +186,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - id: reuse_key
+        uses: si4ai/.github/.github/actions/reuse-key@<PINNED_SHA>
+        with:
+          job: pytest
+          input-hash: "true"
+          scope-mode: ${{ needs.select.outputs.scope_mode }}
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        run: "true"
       - name: Install and run pytest
         id: run_pytest
         shell: bash
@@ -205,16 +214,6 @@ jobs:
           else
             python3 -m pytest -q
           fi
-      - id: reuse_key
-        if: steps.run_pytest.outcome == 'success'
-        uses: si4ai/.github/.github/actions/reuse-key@<PINNED_SHA>
-        with:
-          job: pytest
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: ${{ steps.reuse_key.outputs.key }}
-        if: steps.run_pytest.outcome == 'success' && steps.reuse_key.outputs.key != ''
-        run: "true"
 
   # Targeted Windows pytest on release/* PRs and folds into main.
   # If a runner cannot be acquired before start, defer_unavailable: true skips
@@ -227,6 +226,9 @@ jobs:
       (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == '')
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
@@ -244,6 +246,9 @@ jobs:
       (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_macos == '')
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
@@ -260,6 +265,9 @@ jobs:
       (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_linux_arm64 == '')
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}

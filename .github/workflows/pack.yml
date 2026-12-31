@@ -114,10 +114,23 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .si4ai-github
           persist-credentials: false
-          sparse-checkout: ci/pack-lock
+          sparse-checkout: |
+            ci/pack-lock
+            tools
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
+      - name: Record reuse fingerprint
+        id: reuse_key
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: "full"
+        run: python .si4ai-github/tools/reuse_pass.py --key pack --input-hash
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        shell: bash
+        run: "true"
       - env:
           BUILD_LOCK: ${{ inputs.build_lock }}
         run: |
@@ -163,6 +176,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
+      - name: Record reuse fingerprint
+        id: reuse_key
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: "full"
+        run: python .si4ai-github/tools/reuse_pass.py --key pack --input-hash
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        shell: bash
+        run: "true"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.artifact }}
@@ -206,6 +230,24 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ inputs.python_version }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Record reuse fingerprint
+        id: reuse_key
+        shell: bash
+        env:
+          REUSE_INPUT_HASH: "true"
+          REUSE_SCOPE_MODE: "full"
+        run: python .si4ai-github/tools/reuse_pass.py --key pack --input-hash
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: steps.reuse_key.outputs.key != ''
+        shell: bash
+        run: "true"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.artifact }}
