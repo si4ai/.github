@@ -76,6 +76,56 @@ on:
         type: boolean
         required: false
         default: true
+      preselected:
+        description: "The caller's select job already ran rco tests --os; skip this workflow's select runner and use the pre_* inputs"
+        type: boolean
+        required: false
+        default: false
+      pre_run_windows:
+        description: "run_windows from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_mode_windows:
+        description: "mode_windows from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_tests_windows:
+        description: "tests_windows from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_run_macos:
+        description: "run_macos from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_mode_macos:
+        description: "mode_macos from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_tests_macos:
+        description: "tests_macos from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_run_linux_arm64:
+        description: "run_linux_arm64 from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_mode_linux_arm64:
+        description: "mode_linux_arm64 from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
+      pre_tests_linux_arm64:
+        description: "tests_linux_arm64 from the caller's select job (used when preselected)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -85,6 +135,9 @@ env:
 
 jobs:
   select:
+    # Skipped when the caller already selected on Linux; a skipped select
+    # starts no runner, and the OS jobs read the pre_* inputs instead.
+    if: ${{ !inputs.preselected }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -153,7 +206,8 @@ jobs:
     needs: select
     if: >-
       always() && !cancelled() && inputs.run_windows &&
-      (needs.select.result != 'success' || needs.select.outputs.run_windows == 'true')
+      (inputs.preselected && (inputs.pre_run_windows == '' || inputs.pre_run_windows == 'true')) ||
+      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_windows == 'true'))
     runs-on: windows-latest
     timeout-minutes: 25
     continue-on-error: ${{ inputs.defer_unavailable }}
@@ -193,7 +247,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Fail when select failed
-        if: needs.select.result != 'success'
+        if: needs.select.result != 'success' && needs.select.result != 'skipped'
         shell: bash
         run: |
           echo "select did not succeed: ${{ needs.select.result }}"
@@ -230,7 +284,7 @@ jobs:
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_windows == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_windows || needs.select.outputs.mode_windows) == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_windows --input-hash --seen
       - name: ${{ steps.reuse_seen.outputs.key }}
         if: steps.reuse_seen.outputs.key != ''
@@ -249,15 +303,15 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_windows == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_windows || needs.select.outputs.mode_windows) == 'all') && 'full' || 'selected' }}
           REUSE_LEG_PYTHON: ${{ matrix.python-version }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --leg-reuse pytest_windows --leg-python "$REUSE_LEG_PYTHON" --input-hash
       - name: Run Windows pytest
         id: run_pytest
         shell: bash
         env:
-          MODE: ${{ needs.select.outputs.mode_windows }}
-          SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_windows }}
+          MODE: ${{ inputs.preselected && inputs.pre_mode_windows || needs.select.outputs.mode_windows }}
+          SELECTED_TESTS_JSON: ${{ inputs.preselected && inputs.pre_tests_windows || needs.select.outputs.tests_windows }}
           PYTEST_ARGS: ${{ inputs.pytest_args }}
           PYTHONUTF8_ZERO: ${{ inputs.windows_utf8_zero }}
         if: steps.leg_reuse.outputs.reused != 'true'
@@ -268,7 +322,7 @@ jobs:
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_windows == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_windows || needs.select.outputs.mode_windows) == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_windows --input-hash
       - name: ${{ steps.reuse_key.outputs.key }}
         if: (steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true') && steps.reuse_key.outputs.key != ''
@@ -300,7 +354,8 @@ jobs:
     needs: select
     if: >-
       always() && !cancelled() && inputs.run_macos &&
-      (needs.select.result != 'success' || needs.select.outputs.run_macos == 'true')
+      (inputs.preselected && (inputs.pre_run_macos == '' || inputs.pre_run_macos == 'true')) ||
+      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_macos == 'true'))
     runs-on: macos-latest
     timeout-minutes: 25
     continue-on-error: ${{ inputs.defer_unavailable }}
@@ -340,7 +395,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Fail when select failed
-        if: needs.select.result != 'success'
+        if: needs.select.result != 'success' && needs.select.result != 'skipped'
         shell: bash
         run: |
           echo "select did not succeed: ${{ needs.select.result }}"
@@ -377,7 +432,7 @@ jobs:
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_macos == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_macos || needs.select.outputs.mode_macos) == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_macos --input-hash --seen
       - name: ${{ steps.reuse_seen.outputs.key }}
         if: steps.reuse_seen.outputs.key != ''
@@ -396,15 +451,15 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_macos == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_macos || needs.select.outputs.mode_macos) == 'all') && 'full' || 'selected' }}
           REUSE_LEG_PYTHON: ${{ matrix.python-version }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --leg-reuse pytest_macos --leg-python "$REUSE_LEG_PYTHON" --input-hash
       - name: Run macOS pytest
         id: run_pytest
         shell: bash
         env:
-          MODE: ${{ needs.select.outputs.mode_macos }}
-          SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_macos }}
+          MODE: ${{ inputs.preselected && inputs.pre_mode_macos || needs.select.outputs.mode_macos }}
+          SELECTED_TESTS_JSON: ${{ inputs.preselected && inputs.pre_tests_macos || needs.select.outputs.tests_macos }}
           PYTEST_ARGS: ${{ inputs.pytest_args }}
           PYTHONUTF8_ZERO: "false"
         if: steps.leg_reuse.outputs.reused != 'true'
@@ -415,7 +470,7 @@ jobs:
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_macos == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_macos || needs.select.outputs.mode_macos) == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_macos --input-hash
       - name: ${{ steps.reuse_key.outputs.key }}
         if: (steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true') && steps.reuse_key.outputs.key != ''
@@ -447,7 +502,8 @@ jobs:
     needs: select
     if: >-
       always() && !cancelled() && inputs.run_linux_arm64 &&
-      (needs.select.result != 'success' || needs.select.outputs.run_linux_arm64 == 'true')
+      (inputs.preselected && (inputs.pre_run_linux_arm64 == '' || inputs.pre_run_linux_arm64 == 'true')) ||
+      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_linux_arm64 == 'true'))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     continue-on-error: ${{ inputs.defer_unavailable }}
@@ -487,7 +543,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Fail when select failed
-        if: needs.select.result != 'success'
+        if: needs.select.result != 'success' && needs.select.result != 'skipped'
         shell: bash
         run: |
           echo "select did not succeed: ${{ needs.select.result }}"
@@ -524,7 +580,7 @@ jobs:
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_linux_arm64 == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_linux_arm64 || needs.select.outputs.mode_linux_arm64) == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_linux_arm64 --input-hash --seen
       - name: ${{ steps.reuse_seen.outputs.key }}
         if: steps.reuse_seen.outputs.key != ''
@@ -543,15 +599,15 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_linux_arm64 == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_linux_arm64 || needs.select.outputs.mode_linux_arm64) == 'all') && 'full' || 'selected' }}
           REUSE_LEG_PYTHON: ${{ matrix.python-version }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --leg-reuse pytest_linux_arm64 --leg-python "$REUSE_LEG_PYTHON" --input-hash
       - name: Run Linux ARM64 pytest
         id: run_pytest
         shell: bash
         env:
-          MODE: ${{ needs.select.outputs.mode_linux_arm64 }}
-          SELECTED_TESTS_JSON: ${{ needs.select.outputs.tests_linux_arm64 }}
+          MODE: ${{ inputs.preselected && inputs.pre_mode_linux_arm64 || needs.select.outputs.mode_linux_arm64 }}
+          SELECTED_TESTS_JSON: ${{ inputs.preselected && inputs.pre_tests_linux_arm64 || needs.select.outputs.tests_linux_arm64 }}
           PYTEST_ARGS: ${{ inputs.pytest_args }}
           PYTHONUTF8_ZERO: "false"
         if: steps.leg_reuse.outputs.reused != 'true'
@@ -562,7 +618,7 @@ jobs:
         shell: bash
         env:
           REUSE_INPUT_HASH: "true"
-          REUSE_SCOPE_MODE: ${{ (inputs.force_full || needs.select.outputs.mode_linux_arm64 == 'all') && 'full' || 'selected' }}
+          REUSE_SCOPE_MODE: ${{ (inputs.force_full || (inputs.preselected && inputs.pre_mode_linux_arm64 || needs.select.outputs.mode_linux_arm64) == 'all') && 'full' || 'selected' }}
         run: python "$RUNNER_TEMP/reuse_pass.py" --key pytest_linux_arm64 --input-hash
       - name: ${{ steps.reuse_key.outputs.key }}
         if: (steps.run_pytest.outcome == 'success' || steps.leg_reuse.outputs.reused == 'true') && steps.reuse_key.outputs.key != ''
@@ -616,6 +672,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DEFER_UNAVAILABLE: ${{ inputs.defer_unavailable }}
+          PRESELECTED: ${{ inputs.preselected }}
           LEGS_DIR: ${{ runner.temp }}/os-legs
           PYTHON_VERSIONS: ${{ inputs.python_versions }}
         run: python .si4ai-github/tools/run_os_pytest.py --judge

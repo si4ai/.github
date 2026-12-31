@@ -78,6 +78,11 @@ jobs:
       pytest_mode: ${{ steps.sel.outputs.pytest_mode }}
       selected_tests: ${{ steps.sel.outputs.selected_tests }}
       scope_mode: ${{ steps.scope.outputs.scope_mode }}
+      change_class: ${{ steps.sel.outputs.change_class }}
+      os_selected: ${{ steps.os.outputs.os_selected }}
+      os_run_windows: ${{ steps.os.outputs.run_windows }}
+      os_mode_windows: ${{ steps.os.outputs.mode_windows }}
+      os_tests_windows: ${{ steps.os.outputs.tests_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +93,7 @@ jobs:
           repository: si4ai/.github
           ref: <PINNED_SHA>
           path: .si4ai-github
+          fetch-depth: 0
           persist-credentials: false
       - name: Determine changed files and select flags
         id: sel
@@ -118,6 +124,33 @@ jobs:
           fi
           export CHANGED_FILES
           python3 .si4ai-github/tools/gate_plan.py select
+      - name: Check shared pin consistency
+        shell: bash
+        run: python3 .si4ai-github/tools/check_pins.py --root .
+      - name: Select OS-relevant tests on Linux
+        id: os
+        shell: bash
+        continue-on-error: true
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+          RUN_WINDOWS: "true"
+          RUN_MACOS: "false"
+          RUN_LINUX_ARM64: "false"
+        run: |
+          set -euo pipefail
+          # One OS selection here replaces the separate pytest_windows select
+          # runner. Any failure leaves os_selected unset, and pytest_os.yml
+          # then runs its own select (fail closed).
+          python -m venv "$RUNNER_TEMP/rco-venv"
+          "$RUNNER_TEMP/rco-venv/bin/pip" install --quiet "repo-context-optimizer==0.4.10"
+          RCO_PYTHON="$RUNNER_TEMP/rco-venv/bin/python" python3 .si4ai-github/tools/run_os_pytest.py --select
+          echo "os_selected=true" >> "$GITHUB_OUTPUT"
       - name: Compute scope mode
         id: scope
         shell: bash
@@ -127,7 +160,9 @@ jobs:
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PYTEST_MODE: ${{ steps.sel.outputs.pytest_mode }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] || ([ "$EVENT_NAME" = "pull_request" ] && [ "$PR_BASE_REF" = "main" ] && [[ "$PR_HEAD_REF" == release/* ]]); then
+          if [ "$PYTEST_MODE" = "smoke" ]; then
+            echo "scope_mode=selected" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] || ([ "$EVENT_NAME" = "pull_request" ] && [ "$PR_BASE_REF" = "main" ] && [[ "$PR_HEAD_REF" == release/* ]]); then
             echo "scope_mode=full" >> "$GITHUB_OUTPUT"
           elif [ "$PYTEST_MODE" = "mapped" ]; then
             echo "scope_mode=mapped" >> "$GITHUB_OUTPUT"
@@ -144,6 +179,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
           DISPATCH_SUITE: ${{ inputs.suite }}
+          OS_RUN_WINDOWS: ${{ steps.os.outputs.os_selected == 'true' && steps.os.outputs.run_windows || '' }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
@@ -203,14 +239,26 @@ jobs:
         env:
           PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
           SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
+          SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
         run: |
           set -euo pipefail
           pip install -e ".[dev]"
+          if [ "$PYTEST_MODE" = "none" ] && [ "$SCOPE_MODE" != "full" ]; then
+            echo "pytest_mode=none: selection named no tests; not running the full suite"
+            exit 0
+          fi
+          if [ "$PYTEST_MODE" = "smoke" ]; then
+            python3 -m pytest -q --collect-only
+            exit $?
+          fi
           if [ "$PYTEST_MODE" = "mapped" ] || [ "$PYTEST_MODE" = "selected" ]; then
             python3 - <<'PY'
           import json, os, subprocess, sys
           tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
-          cmd = [sys.executable, "-m", "pytest", "-q"] + (tests if tests else [])
+          if not tests and os.environ.get("SCOPE_MODE") != "full":
+              print("0 selected tests; not running the full suite")
+              sys.exit(0)
+          cmd = [sys.executable, "-m", "pytest", "-q"] + tests
           sys.exit(subprocess.call(cmd))
           PY
           else
@@ -239,6 +287,10 @@ jobs:
       run_macos: false
       run_linux_arm64: false
       defer_unavailable: true
+      preselected: ${{ needs.select.outputs.os_selected == 'true' && inputs.os_scope != 'full' }}
+      pre_run_windows: ${{ needs.select.outputs.os_run_windows }}
+      pre_mode_windows: ${{ needs.select.outputs.os_mode_windows }}
+      pre_tests_windows: ${{ needs.select.outputs.os_tests_windows }}
 
   # Optional manual macOS and Linux ARM64 runs (off-peak nightly stays in pytest-os.yml).
   pytest_macos:

@@ -80,11 +80,12 @@ class TestCodeChangeWithPathMap(unittest.TestCase):
             res = gp.select_for_changes(["src/pkg/core.py"], d)
             self.assertEqual(res["pytest_mode"], "full")
 
-    def test_selector_returning_zero_with_mapped_file_is_full(self):
+    def test_selector_returning_zero_with_mapped_file_runs_only_mapped(self):
         with tempfile.TemporaryDirectory() as td:
             d = self._repo(td)
             res = gp.select_for_changes(["src/pkg/core.py", "README.md"], d, test_selector=lambda _: [])
-            self.assertEqual(res["pytest_mode"], "full")
+            self.assertEqual(res["pytest_mode"], "mapped")
+            self.assertEqual(res["selected_tests"], ["tests/test_readme_ledger.py"])
 
     def test_selector_error_with_mapped_file_is_full(self):
         def boom(_):
