@@ -398,6 +398,18 @@ class ShadowTests(unittest.TestCase):
                 self.assertAlmostEqual(probability, fixture["probability"], places=9)
                 self.assertEqual(decision, fixture["decision"])
 
+    def test_model_checksum_accepts_crlf_only(self):
+        copied = self.tmp / "crlf"
+        shutil.copytree(MODEL, copied)
+        for name in ("head.json", "calibrator.json", "profiles.json"):
+            path = copied / name
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        self.assertEqual(s.ShadowModel(str(copied)).version, "v0001")
+        path = copied / "calibrator.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaises(ValueError):
+            s.ShadowModel(str(copied))
+
     def test_cli_scores_records_with_parity(self):
         fixtures = json.loads((FIXTURES / "parity.json").read_text(encoding="utf-8"))
         fixture = next(f for f in fixtures if f["source_kind"] == "doc_line" and f["line"].startswith("the "))

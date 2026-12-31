@@ -141,8 +141,12 @@ class ShadowModel:
         data = {}
         for name in ("head.json", "calibrator.json", "profiles.json"):
             raw = (directory / name).read_bytes()
-            if hashlib.sha256(raw).hexdigest() != manifest["files"][name]:
-                raise ValueError("shadow artifact checksum mismatch")
+            expected = manifest["files"][name]
+            if hashlib.sha256(raw).hexdigest() != expected:
+                # a checkout may convert LF line endings to CRLF.
+                normalized = raw.replace(b"\r\n", b"\n")
+                if hashlib.sha256(normalized).hexdigest() != expected:
+                    raise ValueError("shadow artifact checksum mismatch")
             data[name] = json.loads(raw)
         head = data["head.json"]
         if head["type"] != "linear_logistic" or head["labels"] != ["personal_name"]:
