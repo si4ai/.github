@@ -410,8 +410,13 @@ The shared copies live here:
   the `dist` artifact is uploaded (`always`, `tag` or `never`).
 - `actions/publish-pypi/action.yml`: a composite action with the publish
   steps: download the `dist` artifact, refuse unless the
-  `gh-action-pypi-publish` image digest matches the pin, then
-  `pypa/gh-action-pypi-publish`.
+  `gh-action-pypi-publish` image digest matches the pin, then run the
+  official image by that digest through
+  `actions/publish-pypi/container/action.yml`. The upstream
+  `pypa/gh-action-pypi-publish` action derives its image name from
+  `github.action_repository` and `github.action_ref`; nested in another
+  composite, those name the outer action. Do not nest it. The docker
+  action keeps trusted publishing and PEP 740 attestations.
 - `workflow-templates/release.yml`: the thin caller for a new repo.
 
 The `publish_pypi` job stays in each repo's own `release.yml`. PyPI

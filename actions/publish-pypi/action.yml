@@ -27,10 +27,11 @@ runs:
     # against hash constraints; the upload (twine, id, sigstore, requests)
     # trusts the image's certifi 2026.10.19, which has no emSign ECC G3
     # root. PEP 740 attestations are on by default.
-    # The action pulls ghcr.io/pypa/gh-action-pypi-publish:<action-sha>, a
-    # mutable registry tag. Resolve it and refuse unless the digest matches
-    # the pin on the uses line; bump ACTION_SHA, WANT_DIGEST and the uses
-    # pin together.
+    # The upstream action derives its image name from github.action_repository
+    # and github.action_ref. Nested inside this composite, the runner sets
+    # those to the outer action (si4ai/.github), which gives an invalid image.
+    # Run the official image by digest instead. container/action.yml holds that
+    # digest; bump ACTION_SHA, WANT_DIGEST and the container image together.
     - name: publish image digest matches pin
       shell: bash
       env:
@@ -47,4 +48,30 @@ runs:
           | tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest"{print $2; exit}')
         test -n "$got"
         test "$got" = "$WANT_DIGEST"
-    - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3 image sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc
+    # A composite step cannot build a uses path from github.action_path.
+    # Copy the docker action into the workspace, where a local path can run
+    # it. The runner then forwards the caller's OIDC credentials.
+    - name: prepare pinned publish container action
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [ "${RUNNER_OS:-}" != "Linux" ]; then
+          echo "publish-pypi runs only on Linux" >&2
+          exit 1
+        fi
+        target="$GITHUB_WORKSPACE/.github/.tmp/.generated-actions/si4ai-publish-pypi"
+        mkdir -p "$target"
+        cp "$ACTION_PATH/container/action.yml" "$target/action.yml"
+    - uses: ./.github/.tmp/.generated-actions/si4ai-publish-pypi
+      with:
+        user: __token__
+        password: ''
+        repository-url: https://upload.pypi.org/legacy/
+        packages-dir: dist
+        verify-metadata: 'true'
+        skip-existing: 'false'
+        verbose: 'true'
+        print-hash: 'true'
+        attestations: 'true'
