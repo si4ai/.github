@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: "Test suite override (auto, all, or job name)"
+        description: "test suite override (auto, all, or job name)"
         type: string
         required: false
         default: auto
@@ -82,13 +82,13 @@ jobs:
           ref: <PINNED_SHA>
           path: .si4ai-github
           persist-credentials: false
-      - name: Judge caller gate
+      - name: judge caller gate
         env:
           NEEDS: ${{ toJSON(needs) }}
           PLAN: ${{ needs.core.outputs.plan }}
           CORE_OK: ${{ needs.core.outputs.core_ok }}
         run: python3 .si4ai-github/tools/gate_plan.py judge --caller
-      - name: Check PR text
+      - name: check PR text
         if: always() && !cancelled() && github.event_name == 'merge_group'
         env:
           GITHUB_TOKEN: ${{ github.token }}

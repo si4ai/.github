@@ -36,6 +36,26 @@ on:
         type: string
         required: false
         default: ""
+      src:
+        description: Repo folder holding the packages (src for a src layout, empty for flat), as in pack.yml
+        type: string
+        required: false
+        default: ""
+      sdist_extra:
+        description: Comma list of extra sdist root entries the product ships on purpose, as in pack.yml
+        type: string
+        required: false
+        default: ""
+      pack_strict:
+        description: check_pack findings fail the pack job (false reports them and passes), as in pack.yml
+        type: boolean
+        required: false
+        default: true
+      pack_fixture:
+        description: Live fixture only. Build tests/fixtures/pack_repo in a fresh temporary git repo and run check_pack on it
+        type: boolean
+        required: false
+        default: false
       install_extra:
         description: Optional extra installed for pytest (e.g. dev; empty installs '.')
         type: string
@@ -101,6 +121,10 @@ on:
       core_ok:
         description: "'true' when core_gate judged all planned core jobs green"
         value: ${{ jobs.core_gate.outputs.ok }}
+    secrets:
+      PRIVATE_NAMES:
+        description: One name per line for check_pack's name scan (optional), as in pack.yml
+        required: false
 
 permissions: {}
 
@@ -784,8 +808,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Full history: check_pack's commit-message scans fail closed on a shallow clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -807,20 +833,48 @@ jobs:
       - name: ${{ steps.reuse_key.outputs.key }}
         if: steps.reuse_key.outputs.key != ''
         run: "true"
+      # Same invocation as pack.yml check_pack: positional dist directory and the
+      # SI4AI_PACK_* profile in env (check_pack.py takes no option flags).
       - name: Build and verify package
         shell: bash
         env:
-          DIST_NAME: ${{ inputs.dist_name }}
-          CLI_NAME: ${{ inputs.cli }}
-          PKG_NAMES: ${{ inputs.packages }}
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+          SI4AI_PACK_DIST: ${{ inputs.dist_name }}
+          SI4AI_PACK_PACKAGES: ${{ inputs.packages }}
+          SI4AI_PACK_SRC: ${{ inputs.src }}
+          SI4AI_PACK_SDIST_EXTRA: ${{ inputs.sdist_extra }}
+          MILL_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          MILL_PRIVATE_NAMES_REQUIRED: ${{ (inputs.pack_strict && !github.event.pull_request.head.repo.fork) && '1' || '0' }}
+          PACK_STRICT: ${{ inputs.pack_strict }}
+          PACK_FIXTURE: ${{ inputs.pack_fixture }}
         run: |
-          set -euo pipefail
-          python3 -m pip install --quiet build
-          python3 -m build
-          args=(--dist dist --name "$DIST_NAME")
-          if [ -n "$CLI_NAME" ]; then args+=(--cli "$CLI_NAME"); fi
-          if [ -n "$PKG_NAMES" ]; then args+=(--packages "$PKG_NAMES"); fi
-          python3 .si4ai-github/tools/check_pack.py "${args[@]}"
+          set -uo pipefail
+          python -m pip install --quiet build
+          if [ "$PACK_FIXTURE" = "true" ]; then
+            # The live fixture builds a minimal package inside a fresh git repo, so
+            # check_pack scans only that fixture and still runs for real.
+            fixture="$RUNNER_TEMP/pack-fixture"
+            rm -rf "$fixture"
+            mkdir -p "$fixture"
+            cp -R tests/fixtures/pack_repo/. "$fixture/"
+            git -C "$fixture" init -q
+            git -C "$fixture" add -A
+            git -C "$fixture" -c user.name=builder -c user.email=builder@users.noreply.github.com commit -q -m "pack fixture"
+            export SI4AI_CHECK_ROOT="$fixture"
+            export SI4AI_PACK_DIST=si4ai-pack-fixture
+            export SI4AI_PACK_PACKAGES=si4ai_pack_fixture
+            export SI4AI_PACK_SRC=src
+            cd "$fixture"
+          fi
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python -m build --outdir dist .
+          # The step shell is bash -e: catch the exit code, do not let it end the step.
+          rc=0
+          python "$GITHUB_WORKSPACE/.si4ai-github/tools/check_pack.py" dist || rc=$?
+          if [ "$rc" != 0 ] && [ "$PACK_STRICT" != "true" ]; then
+            echo "::warning title=check_pack::report only (pack_strict: false): $rc, see the findings above"
+            exit 0
+          fi
+          exit "$rc"
 
   actionlint:
     needs: select

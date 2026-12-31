@@ -1,9 +1,9 @@
 {
   "name": "si4ai OS pytest",
-  "description": "Run OS-relevant pytest suites on Windows, macOS, and Linux ARM64 via si4ai/.github.",
+  "description": "run OS-relevant pytest suites on windows, macOS, and linux ARM64 via si4ai/.github.",
   "iconName": "python",
   "categories": [
-    "Python",
+    "python",
     "CI"
   ],
   "filePatterns": [
