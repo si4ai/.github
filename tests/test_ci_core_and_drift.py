@@ -343,5 +343,18 @@ class TestCiCanary(unittest.TestCase):
             self.assertIn("--json", p.stdout)
 
 
+class TestTomlCompatFallback(unittest.TestCase):
+    def test_fallback_matches_stdlib_tomllib_on_repo_configs(self) -> None:
+        import tomllib
+        import _toml_compat as tc
+
+        for rel in ("ci/gate.toml", "ci/core-fixture-gate.toml", "ci/test-select.toml", "pyproject.toml"):
+            p = ROOT / rel
+            if not p.is_file():
+                continue
+            raw = p.read_text(encoding="utf-8")
+            self.assertEqual(tc._fallback_loads(raw), tomllib.loads(raw), rel)
+
+
 if __name__ == "__main__":
     unittest.main()

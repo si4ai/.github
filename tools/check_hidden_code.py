@@ -42,10 +42,12 @@ import json
 import re
 import subprocess
 import sys
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - python 3.10
-    import tomli as tomllib  # type: ignore[no-redef]
+import sys as _sys
+from pathlib import Path as _Path
+_tools_dir = str(_Path(__file__).resolve().parent)
+if _tools_dir not in _sys.path:
+    _sys.path.insert(0, _tools_dir)
+import _toml_compat as tomllib  # noqa: E402
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
