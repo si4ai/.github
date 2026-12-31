@@ -8,7 +8,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | Path | What it is |
 | --- | --- |
 | `.github/workflows/pr_text.yml` | Reusable PR and issue text scan (title, body, comments on post and edit; daily sweep). Fails on a hit. |
-| `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and the PR title and body. Report only unless `strict: true`. |
+| `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and, unless `scan_pr_text: false`, the PR title and body. Report only unless `strict: true`. |
 | `.github/workflows/validator_carry.yml` | Reusable check `validator_carry`: carries the Validator App's Pass to a commit with the same tree on the same pull request. See `docs/validator-carry.md`. |
 | `.github/workflows/release_pass_gate.yml` | Reusable gate before the PyPI publish: fails unless a Validator Pass covers the tagged commit, on that sha or on an ancestor with only changelog files and release version swaps changed. See `docs/release-pass-gate.md`. |
 | `.github/workflows/release_queue.yml` | Reusable per-release merge-queue ruleset: creates `merge queue release/X` when a release branch is created, deletes it after the release folds into main. Needs a GitHub App token (see `docs/release-queue.md`). |
@@ -90,8 +90,8 @@ shared list for check_pack (and so pr_text), read through
 `DESK_WORD_ALLOWLIST`) passes mid-line in pack and PR text;
 `[line_start]` (the old `tools/hygiene_words.txt`) passes only at a line
 or sentence start, a heading or a title; `[address]` holds exact product
-versions shaped like an IP. File scans (`check_hygiene`) do not read this
-list: each repo keeps its own word file (`words_file` in
+versions shaped like an IP. File scans (`check_hygiene`) read only entries marked `# check_hygiene`
+from this list, plus each repo's own word file (`words_file` in
 `ci/hygiene.toml`, plus `words`). Add a word to the common list only
 when more than one repo needs it in pack or PR text.
 
@@ -151,13 +151,23 @@ and merge_group triggers:
     #   strict: true   # fail on any finding; default false is report only
 ```
 
+For a caller based on `workflow-templates/ci.yml`, copy
+`workflow-templates/pr_text.yml` in the same change. That CI template runs
+`gate_plan.py plan --separate-pr-text` and passes `scan_pr_text: false` to
+hygiene; the separate workflow passes `hygiene_mode: strict` to pr_text,
+which reports one result using both rule sets. Its merge-queue
+`ci_gate` checks the latest PR text and fails closed on API errors.
+Add `pr_text / event` to the required checks after installing that workflow
+to block a PR with failing text before it enters the merge queue. Existing
+callers keep their previous behavior until they migrate.
+
 What each check reads from the caller:
 
 - pr_text: the shared `tools/common_allow.txt`, the caller's word file,
   plus every lower-case word in the caller's tree, as in the-mill.
 - hygiene: the caller's optional `ci/hygiene.toml` (roles, words_file,
-  words) and that words file only. The shared `tools/common_allow.txt`
-  list is not applied to file scans. Optional keys `exclude`,
+  words) and that words file, plus the technical entries marked
+  `# check_hygiene` in the shared `tools/common_allow.txt`. Optional keys `exclude`,
   `marks_allowed`, `deny_list`, `selftest_fixture` and `addresses` support a
   whole-tree scan (`--tree`), typographic marks under a prefix, an
   optional deny-list file, exact product-version or test addresses, and `--selftest` against a planted fixture
@@ -184,7 +194,9 @@ model):
 - Merge queue: merge method MERGE (merge commits are the default),
   grouping ALLGREEN, build up to 5, merge 1 to 5, no wait, 60 minute
   check timeout.
-- Do not make `pr_text` required: it does not run in the merge queue.
+- Do not make the legacy `pr_text` workflow required: it does not run in the
+  merge queue. The separate workflow from `workflow-templates/pr_text.yml`
+  does run there, and its check is `pr_text / event`.
   `hygiene_report` is required only if the caller sets `strict: true`.
 
 The validator measures each PR and merges through the queue. Builder

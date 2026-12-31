@@ -8,9 +8,8 @@ name: ci
 
 on:
   pull_request:
-    # edited: pr_text checks the PR body, so a body edit re-runs the whole
-    # plan for the same commit.
-    types: [opened, edited, synchronize, reopened]
+    # Title and body edits run only pr_text_pr.yml.
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   merge_group:
@@ -52,7 +51,7 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python3 tools/gate_plan.py plan
+        run: python3 tools/gate_plan.py plan --separate-pr-text
 
   # Skipped at the job level when no changed file selects it (docs only),
   # so the required check reports SKIPPED. If select fails the job still
@@ -148,6 +147,8 @@ jobs:
       contents: read
       pull-requests: read
     uses: ./.github/workflows/hygiene.yml
+    with:
+      scan_pr_text: false
 
   # The composite action actions/range-scan run on this repo's own commits
   # (report only). It proves the action live; no ruleset requires it.
@@ -171,17 +172,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/hidden_code.yml
-
-  # PR title and body text on pull requests (opened, edited, synchronize,
-  # reopened). The issue, comment and daily sweeps stay in pr_text_self.yml.
-  pr_text:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: ./.github/workflows/pr_text.yml
 
   # The weekly and manual run stays in codeql_self.yml.
   codeql:
@@ -216,7 +206,6 @@ jobs:
       - hygiene
       - role_trailer
       - hidden_code
-      - pr_text
       - codeql
       - validator
     if: always()
@@ -224,6 +213,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -233,3 +223,9 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           PLAN: ${{ needs.select.outputs.plan }}
         run: python3 tools/gate_plan.py judge
+      - name: Check PR text
+        if: always() && !cancelled() && github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+        run: python3 tools/check_pr_text.py current --hygiene report
