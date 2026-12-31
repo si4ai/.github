@@ -13,12 +13,11 @@ job -> "true") plus the fixed event rules in ci/gate.toml into the list of
 jobs that must run for this commit. Every job in ci.yml runs only when it
 is in the plan.
 
-  - PR title/body edits (EVENT_NAME=pull_request, EVENT_ACTION=edited):
-    plan the same jobs as any other pull_request run for this commit, so
-    ci_gate still requires every applicable job to have passed on this SHA.
-    Jobs that already passed on the same v2 input hash are skipped by
-    reuse-pass and proven again by the judge; a job that failed is never
-    turned green by a title or body edit.
+  - PR title/body edits belong to the separate pr_text workflow
+    (workflow-templates/pr_text.yml). Use plan --separate-pr-text to move
+    pr_text out of ci.yml. Legacy callers that still receive an edited
+    event plan the same jobs as any other pull_request run for this commit,
+    so a title or body edit never turns a failed code job green.
   - Manual workflow_dispatch with DISPATCH_SUITE=<job|all>: plans the
     requested suite directly (so any suite, especially OS-specific suites,
     can be run manually).
@@ -444,6 +443,7 @@ def main(argv: list[str]) -> int:
             return 2
         del args[i:i + 2]
     cmd = args[0] if args else ""
+    separate = cmd == "plan" and "--separate-pr-text" in args[1:]
     if cmd == "select":
         raw_changed = os.environ.get("CHANGED_FILES", "")
         changed = [p for p in args[1:] if not p.startswith("--")]
@@ -471,6 +471,8 @@ def main(argv: list[str]) -> int:
     if cmd == "plan":
         flags = json.loads(os.environ.get("SELECTED") or "{}")
         jobs = plan(flags, dict(os.environ), load_config(root))
+        if separate:
+            jobs = [job for job in jobs if job != "pr_text"]
         import change_class as cc  # noqa: E402 - sibling module
 
         jobs = cc.drop_empty_os_jobs(jobs, dict(os.environ))

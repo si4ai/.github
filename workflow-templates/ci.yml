@@ -5,8 +5,10 @@
 #
 # Common checks inherited by every repo:
 #   select, reuse, pytest, pytest_windows (with off-peak runner deferral),
-#   codeql_python, codeql_actions, pack, hygiene, hidden_code, pr_text,
+#   codeql_python, codeql_actions, pack, hygiene, hidden_code,
 #   actionlint, validator (into main), ci_gate.
+#
+# PR title and body: also copy workflow-templates/pr_text.yml.
 #
 # Repo-specific suites (e.g. sql_book, protocol_conformance/SPIN,
 # readme_ledger, offline):
@@ -23,7 +25,7 @@ name: ci
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   merge_group:
   push:
     branches: [main]
@@ -182,7 +184,7 @@ jobs:
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
           GITHUB_REF: ${{ github.ref }}
-        run: python3 .si4ai-github/tools/gate_plan.py plan
+        run: python3 .si4ai-github/tools/gate_plan.py plan --separate-pr-text
 
   reuse:
     needs: select
@@ -375,6 +377,7 @@ jobs:
     uses: si4ai/.github/.github/workflows/hygiene.yml@<PINNED_SHA>
     with:
       strict: true
+      scan_pr_text: false
 
   hidden_code:
     needs: select
@@ -382,15 +385,6 @@ jobs:
     permissions:
       contents: read
     uses: si4ai/.github/.github/workflows/hidden_code.yml@<PINNED_SHA>
-
-  pr_text:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: si4ai/.github/.github/workflows/pr_text.yml@<PINNED_SHA>
 
   actionlint:
     needs: select
@@ -440,7 +434,6 @@ jobs:
       - pack
       - hygiene
       - hidden_code
-      - pr_text
       - actionlint
       - validator
     if: always()
@@ -452,6 +445,11 @@ jobs:
       checks: read
       pull-requests: read
     steps:
+      - name: Check out caller for merge-queue text check
+        if: github.event_name == 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: si4ai/.github
@@ -474,3 +472,9 @@ jobs:
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: python3 .si4ai-github/tools/gate_plan.py judge
+      - name: Check PR text
+        if: always() && !cancelled() && github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+        run: python3 .si4ai-github/tools/check_pr_text.py current --hygiene strict

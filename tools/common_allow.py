@@ -3,6 +3,7 @@
 Sections: [anywhere] (Title-case words allowed mid-line), [line_start]
 (words that pass only at a line or sentence start, a heading or a title)
 and [address] (exact IP-shaped product versions). Standard library only.
+[anywhere] entries marked # check_hygiene also apply to check_hygiene.
 A missing file or an unknown section raises: a check with no allow list
 must fail, not pass quietly.
 """
@@ -35,6 +36,22 @@ def load(path: Path = PATH) -> dict[str, frozenset[str]]:
 
 COMMON = load()
 ANYWHERE = COMMON["anywhere"]
+
+
+def load_technical(path: Path = PATH) -> frozenset[str]:
+    out: set[str] = set()
+    current = ""
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        entry, _, comment = raw.partition("#")
+        entry = entry.strip()
+        if entry.startswith("[") and entry.endswith("]"):
+            current = entry[1:-1].strip()
+        elif entry and current == "anywhere" and comment.strip() == "check_hygiene":
+            out.add(entry.casefold())
+    return frozenset(out)
+
+
+TECHNICAL = load_technical()
 LINE_START = COMMON["line_start"]
 ADDRESS = COMMON["address"]
 

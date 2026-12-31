@@ -208,7 +208,7 @@ steps. md2xarticle still runs its older gate that waits for the jobs
 
 Every repo inherits the common checks from `workflow-templates/ci.yml`
 (`select`, `reuse`, `pytest`, `pytest_windows`, split `codeql_python` and
-`codeql_actions`, `pack`, `hygiene`, `hidden_code`, `pr_text`,
+`codeql_actions`, `pack`, `hygiene`, `hidden_code`,
 `actionlint`, `validator`, and `ci_gate`).
 
 Repos with their own custom suites (such as `the-mill` MySQL `sql_book` or
@@ -225,10 +225,10 @@ planner and reuse gate in three places:
    `contains(fromJSON(needs.select.outputs.plan || '[]'), '<job>')` and list
    it in `ci_gate.needs`.
 
-PR title and body edits (`pull_request` action `edited`) plan the same
-jobs as any other run for that commit, so `ci_gate` still requires every
-applicable job to have passed on that SHA. Jobs that already passed on the
-same v2 input hash are skipped by `reuse-pass` and proven again by the gate.
+PR title and body edits (`pull_request` action `edited`) run only the
+separate `pr_text` workflow from `workflow-templates/pr_text.yml`.
+They do not cancel or restart code CI. On `merge_group`, `ci_gate`
+checks the latest title and body before merging.
 Zero-test safety ensures that if a code bucket is touched and no code-test
 selector ran, or the selector returns zero tests or errors, `gate_plan.py`
 falls back to full `pytest` rather than passing on zero tests or on only the
