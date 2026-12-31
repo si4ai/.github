@@ -1,0 +1,38 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.4,
+      "low": 0.4,
+      "source": "config"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "\u0042alanced operating point for hygiene_personal_names.",
+    "source_bands": {},
+    "source_field": null,
+    "source_oof_fallback_min_positives": 10,
+    "source_oof_percentile": null,
+    "tail_block_max_score": null
+  },
+  "precision": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.4,
+      "low": 0.4,
+      "source": "config"
+    },
+    "gray_fallback": "reject",
+    "name": "precision",
+    "preferred_error": "false_positive",
+    "preset": "precision",
+    "rationale": "\u0043\u0049 hygiene blocker: minimize false positives on technical \u0054itle-case nouns while keeping strong recall on real personal names. \u0047ray falls back to not flagging.",
+    "source_bands": {},
+    "source_field": null,
+    "source_oof_fallback_min_positives": 10,
+    "source_oof_percentile": null,
+    "tail_block_max_score": null
+  }
+}

@@ -43,12 +43,21 @@ SIGNAL_KEYS = (
     "kind_pr", "kind_doc", "kind_comment", "prev_det_or_adj", "starts_clause",
     "ends_clause", "next_tech_noun",
 )
+CYCLE4_SIGNAL_KEYS = (
+    "quoted_token", "markdown_heading", "html_markup", "next_tech_role", "prev_loop_in",
+)
+ALL_SIGNAL_KEYS = SIGNAL_KEYS + CYCLE4_SIGNAL_KEYS
+TECH_ROLE_NEXT = {
+    "method", "instance", "codebase", "pointer", "series", "coding", "hashing",
+    "editors", "versions", "section", "trailer",
+}
 TITLE_RE = re.compile(r"^[A-Z][a-z]{2,20}(?:'s)?$")
 DOC_EXT = frozenset({".md", ".rst", ".txt", ".markdown"})
 CODE_EXT = frozenset({".py", ".go", ".rs", ".ts", ".js", ".c", ".h", ".cpp", ".cc"})
 COMMENT_RE = re.compile(r"^\s*(#|//|/\*|\*|--)\s?")
 INLINE_COMMENT_RE = re.compile(r"\s(#|//|/\*)\s?")
 NULL_SCORE = {
+    "cycle_id": "",
     "hc_prob": None,
     "hc_decision": None,
     "hc_artifact_version": None,
@@ -73,7 +82,10 @@ def context(line: str, token: str, start: int | None = None):
     return s, e, prev, nxt
 
 
-def features(line: str, token: str, kind: str, file_ext: str, english, start: int | None = None):
+def features(
+    line: str, token: str, kind: str, file_ext: str, english, start: int | None = None,
+    *, cycle_4: bool = False,
+):
     """reproduce the hygiene_personal_names v0001 featurizer."""
     ext = file_ext or "none"
     s, e, prev, nxt = context(line, token, start)
@@ -113,7 +125,49 @@ def features(line: str, token: str, kind: str, file_ext: str, english, start: in
         + " ".join(prev[-6:]) + " [TOK] " + token + " [/TOK] [NEXT] "
         + " ".join(nxt[:6])
     )
+    if cycle_4:
+        tick = chr(96)
+        after = line[e:e + 1]
+        p2 = prev[-2].lower() if len(prev) > 1 else ""
+        quotes = {'"', "'", tick}
+        sig.update({
+            "quoted_token": float(
+                (before in quotes and after in quotes)
+                or line[max(0, s - 2):s].endswith(tick + tick)
+                or line[e:e + 2] == tick + tick
+            ),
+            "markdown_heading": float(line.lstrip().startswith("#")),
+            "html_markup": float("<" in line and ">" in line),
+            "next_tech_role": float(n1l in TECH_ROLE_NEXT),
+            "prev_loop_in": float(p2 == "loop" and p1 == "in"),
+        })
     return text, sig
+
+
+def normalize_cycle_id(value) -> str:
+    """normalize a numeric cycle or a short cycle identifier."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, int):
+        return f"cycle_{value}" if 0 <= value <= 999999 else ""
+    if isinstance(value, str):
+        value = value.strip()
+        if re.fullmatch(r"[0-9]{1,6}", value):
+            return f"cycle_{int(value)}"
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", value):
+            return value
+    return ""
+
+
+def _cycle_signals(cycle: str):
+    match = re.fullmatch(r"cycle_([0-9]{1,6})(?:_[A-Za-z0-9_.-]+)?", cycle)
+    if match:
+        number = int(match.group(1))
+        if number in (1, 2, 3):
+            return SIGNAL_KEYS
+        if number in (4, 5):
+            return ALL_SIGNAL_KEYS
+    return None
 
 
 def _sigmoid(z: float) -> float:
@@ -131,7 +185,7 @@ def _hash(feature: str) -> int:
 class ShadowModel:
     """linear logistic head over hashed word and character features."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, cycle_id: str | None = None):
         directory = Path(path)
         if directory.is_file() and directory.name == "manifest.json":
             directory = directory.parent
@@ -169,12 +223,45 @@ class ShadowModel:
         tail = profile.get("tail_block_max_score")
         self.tail = None if tail is None else float(tail)
         self.version = str(manifest["version"])
+        metadata = []
+        for item in (manifest, head):
+            metadata.append(item)
+            for key in ("metadata", "features"):
+                if isinstance(item.get(key), dict):
+                    metadata.append(item[key])
+        declared = None
+        for item in metadata:
+            keys = item.get("signal_keys")
+            if isinstance(keys, list) and keys and all(isinstance(key, str) for key in keys):
+                if any(key not in ALL_SIGNAL_KEYS for key in keys):
+                    raise ValueError("unsupported shadow model signals")
+                declared = tuple(keys)
+                break
+        bundle_cycle = ""
+        for item in metadata:
+            bundle_cycle = normalize_cycle_id(item.get("cycle_id")) or normalize_cycle_id(item.get("cycle"))
+            if bundle_cycle:
+                break
+        override = normalize_cycle_id(cycle_id)
+        inferred = ""
+        if declared is not None:
+            if set(declared) == set(ALL_SIGNAL_KEYS):
+                inferred = "cycle_4"
+            elif set(declared) == set(SIGNAL_KEYS):
+                inferred = "cycle_1"
+        self.cycle_id = override or bundle_cycle or inferred
+        self.signal_keys = (
+            declared
+            or _cycle_signals(bundle_cycle)
+            or _cycle_signals(override)
+            or SIGNAL_KEYS
+        )
         values = self.weights + [self.bias, self.slope, self.intercept, self.low, self.high]
         if not all(math.isfinite(v) for v in values):
             raise ValueError("invalid shadow model numbers")
 
     def score(self, text: str, signals: dict) -> tuple[float, str]:
-        adapted = "\n".join([text] + [f"sig.{key}={signals[key]}" for key in SIGNAL_KEYS if key in signals])
+        adapted = "\n".join([text] + [f"sig.{key}={signals[key]}" for key in self.signal_keys if key in signals])
         vec: dict[int, float] = {}
 
         def add(feature: str) -> None:
@@ -340,10 +427,11 @@ def _inside(path: Path, parent: Path) -> bool:
 
 
 class ShadowLog:
-    def __init__(self, h, path: str, model: str | None):
+    def __init__(self, h, path: str, model: str | None, cycle_id: str | None = None):
         self.h = h
         self.path = path
         self.model_path = model
+        self.cycle_id = normalize_cycle_id(cycle_id) or normalize_cycle_id(os.environ.get("HYGIENE_SHADOW_CYCLE_ID"))
         self.units: list[tuple] = []
         self.deny: tuple[str, ...] = ()
         self.addresses: tuple[str, ...] = ()
@@ -458,7 +546,7 @@ class ShadowLog:
                         loaded = True
                         if self.model_path:
                             try:
-                                model = ShadowModel(self.model_path)
+                                model = ShadowModel(self.model_path, self.cycle_id)
                             except Exception:
                                 model = None
                     if model is not None:
@@ -476,9 +564,13 @@ class ShadowLog:
                                     position = rs
                             elif first is None or first.start() != s:
                                 position = s
-                            feature_text, signals = features(feature_line, token, kind, ext, english, position)
+                            feature_text, signals = features(
+                                feature_line, token, kind, ext, english, position,
+                                cycle_4=any(key in CYCLE4_SIGNAL_KEYS for key in model.signal_keys),
+                            )
                             prob, decision = model.score(feature_text, signals)
                             score = {
+                                "cycle_id": model.cycle_id,
                                 "hc_prob": float(prob),
                                 "hc_decision": decision,
                                 "hc_artifact_version": model.version,
