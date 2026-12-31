@@ -24,6 +24,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 import release_ci_passed  # noqa: E402
 BUILD = ROOT / ".github" / "workflows" / "release_build.yml"
 ACTION = ROOT / "actions" / "publish-pypi" / "action.yml"
+CONTAINER = ROOT / "actions" / "publish-pypi" / "container" / "action.yml"
+LOCAL_CONTAINER = "./.github/.tmp/.generated-actions/si4ai-publish-pypi"
 TEMPLATE = ROOT / "workflow-templates" / "release.yml"
 PROPS = ROOT / "workflow-templates" / "release.properties.json"
 
@@ -98,9 +100,13 @@ class PinChecks(unittest.TestCase):
 
     def test_publish_action_pins_match_the_repos(self) -> None:
         src = text(ACTION)
-        self.assertIn(f"pypa/gh-action-pypi-publish@{PYPI_SHA}", src)
+        container = text(CONTAINER)
+        self.assertIn(PYPI_SHA, container)
         self.assertIn(f'ACTION_SHA: "{PYPI_SHA}"', src)
         self.assertIn(f'WANT_DIGEST: "{PYPI_DIGEST}"', src)
+        self.assertIn("  using: docker", container)
+        images = [ln.split(":", 1)[1].strip() for ln in container.splitlines() if ln.startswith("  image:")]
+        self.assertEqual(images, [f"docker://ghcr.io/pypa/gh-action-pypi-publish@{PYPI_DIGEST}"])
 
 
 class PublishStaysInTheCaller(unittest.TestCase):
@@ -118,7 +124,8 @@ class PublishStaysInTheCaller(unittest.TestCase):
         uses = uses_in(src)
         self.assertEqual(uses[0].split("@")[0], "actions/download-artifact")
         self.assertIn("- name: publish image digest matches pin", src)
-        self.assertTrue(uses[-1].startswith("pypa/gh-action-pypi-publish@"))
+        self.assertEqual(uses[-1], LOCAL_CONTAINER)
+        self.assertEqual(uses.count(LOCAL_CONTAINER), 1)
 
     def test_template_publishes_from_its_own_job(self) -> None:
         src = text(TEMPLATE)
@@ -142,6 +149,80 @@ class PublishStaysInTheCaller(unittest.TestCase):
         self.assertTrue(given)
         for key in given:
             self.assertIn(key, declared)
+
+
+@unittest.skipUnless(BASH, "bash needed")
+class PinnedPublishContainer(unittest.TestCase):
+    """nested pypa action derives its image from the outer action's repository.
+    The shared composite must install its own docker action, pinned by digest."""
+
+    def run_prepare(self, workspace: Path, os_name: str = "Linux") -> subprocess.CompletedProcess:
+        script = step_run(text(ACTION), "prepare pinned publish container action")
+        env = dict(os.environ, ACTION_PATH=str(ACTION.parent), GITHUB_WORKSPACE=str(workspace), RUNNER_OS=os_name)
+        return subprocess.run([BASH, "-c", script], cwd=workspace, env=env, capture_output=True, text=True)
+
+    def test_prepared_action_uses_pinned_pypa_image(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            workspace = Path(d)
+            r = self.run_prepare(workspace)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            prepared = text(workspace / LOCAL_CONTAINER / "action.yml")
+            self.assertEqual(prepared, text(CONTAINER))
+            self.assertEqual(
+                [ln for ln in prepared.splitlines() if ln.startswith("  image:")],
+                [f"  image: docker://ghcr.io/pypa/gh-action-pypi-publish@{PYPI_DIGEST}"],
+            )
+
+    def test_non_linux_runner_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            workspace = Path(d)
+            r = self.run_prepare(workspace, "Windows")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse((workspace / LOCAL_CONTAINER).exists())
+
+    def test_trusted_publishing_and_attestations_are_enabled(self) -> None:
+        expected = {
+            "user": "__token__",
+            "password": "",
+            "repository-url": "https://upload.pypi.org/legacy/",
+            "packages-dir": "dist",
+            "verify-metadata": "true",
+            "skip-existing": "false",
+            "verbose": "true",
+            "print-hash": "true",
+            "attestations": "true",
+        }
+        src = text(ACTION)
+        last = src[src.rindex(f"    - uses: {LOCAL_CONTAINER}"):]
+        given = {}
+        for ln in last.splitlines()[2:]:
+            key, value = ln.strip().split(":", 1)
+            given[key] = value.strip().strip("'")
+        self.assertEqual(given, expected)
+        declared = block(text(CONTAINER), "inputs", 0)
+        self.assertEqual(keys_at(declared, 2), list(expected))
+        for key, value in expected.items():
+            defaults = [ln.strip().split(":", 1)[1].strip().strip("'")
+                        for ln in block(declared, key, 2).splitlines()
+                        if ln.strip().startswith("default:")]
+            self.assertEqual(defaults, [value], key)
+
+
+class PublishContainerReferences(unittest.TestCase):
+    def test_no_composite_nests_the_context_dependent_pypa_action(self) -> None:
+        for base in (ROOT / "actions", ROOT / ".github" / "actions"):
+            for path in sorted(base.rglob("action.y*ml")):
+                for uses in uses_in(text(path)):
+                    self.assertFalse(
+                        uses.lower().startswith("pypa/gh-action-pypi-publish"),
+                        f"{path.relative_to(ROOT)}: {uses} derives its image from the outer action",
+                    )
+
+    def test_publish_maps_the_running_action_path_after_digest_check(self) -> None:
+        src = text(ACTION)
+        self.assertIn("ACTION_PATH: ${{ github.action_path }}", src)
+        self.assertLess(src.index("- name: publish image digest matches pin"),
+                        src.index("- name: prepare pinned publish container action"))
 
 
 def git(cwd: Path, *args: str) -> str:
