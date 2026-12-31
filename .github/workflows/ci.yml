@@ -216,6 +216,13 @@ jobs:
       gate_config: ci/core-fixture-gate.toml
       pytest_args: tests/test_ci_core_fixture.py
       install_extra: ""
+      # Live pack coverage: core_fixture / pack builds tests/fixtures/pack_repo
+      # and runs tools/check_pack.py (strict) on every fixture run.
+      dist_name: si4ai-pack-fixture
+      pack_fixture: true
+      pack_strict: true
+    secrets:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
 
   # Red unless select succeeded, every planned job is success and every
   # other job is skipped (tools/gate_plan.py judge). Runs on cancel too, so

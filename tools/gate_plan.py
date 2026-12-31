@@ -366,11 +366,17 @@ def plan(
         import change_class as _cc  # noqa: E402 - sibling module
 
         matrix_jobs = list(_cc.DEFAULT_PYTHON_MATRIX_JOBS)
-    if "pytest" in jobs and matrix_jobs:
+    if matrix_jobs:
         import change_class as _cc  # noqa: E402 - sibling module
 
         if _cc.needs_full_python_matrix(flags, env):
-            jobs |= set(matrix_jobs)
+            if "pytest" in jobs:
+                jobs |= set(matrix_jobs)
+        else:
+            # policy #1: a repo gate.toml that lists pytest_py311/pytest_py313 as
+            # flagged jobs (turned on by a path rule such as ci/**) must not run
+            # them on an ordinary single-version PR.
+            jobs -= set(matrix_jobs)
     return sorted(jobs)
 
 

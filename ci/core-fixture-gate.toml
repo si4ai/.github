@@ -1,5 +1,5 @@
 # Live runner fixture gate config for si4ai/.github calling its own ci-core.yml.
 # Exercises select, hygiene, hidden_code, reuse, pytest (Python 3.10 Linux),
 # and pytest_windows (Windows runner) on every PR, merge_group, and main push.
-always = ["reuse", "hygiene", "hidden_code", "pytest"]
+always = ["reuse", "hygiene", "hidden_code", "pytest", "pack"]
 into_main = ["pytest_windows"]
