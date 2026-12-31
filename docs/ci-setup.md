@@ -267,3 +267,34 @@ to `0.4.10`).
 | `agent-efficiency-dashboard` | migrating to template | yes | `pytest_os` + off-peak `macos-check` | CLI smoke checks | none (no ruleset yet) |
 | `md2xarticle` | yes | yes | `pytest_windows`, `package_windows`, off-peak macOS | `offline` | `validator_pass` |
 | `si4ai/.github` | yes | no | `fixtures_windows` | workflow and policy fixture suite | none (merges on green CI) |
+
+## Change classes and filter tradeoffs
+
+`tools/gate_plan.py select` narrows a change only when it is proven narrow
+(`tools/change_class.py`). Selection is recall-biased: a wrong skip can merge
+a regression, while a wrong run only costs runner time. Unknown application
+code, a selector that did not run, an rco error, an unknown rco select mode,
+and shared pins that cannot be compared all keep the broader plan.
+
+- Pin-only: every changed line moves a `si4ai/.github` commit SHA in
+  `.github/workflows/**` or `.github/si4ai-pin`. The shared commits are
+  compared in the `.si4ai-github` checkout. A publish/release-only shared
+  change plans workflow lint and the pin check; a change to only
+  `tools/run_os_pytest.py` plans a pytest collection smoke run; anything else
+  keeps the path-selected plan.
+- Docs-only: `docs/**` and Markdown outside `tests/`, excluding packaged root
+  files such as `README.md` and `LICENSE`, plan doc and hygiene checks only.
+  Tests a repo maps to a doc in `[path_map]` still run.
+- Spin-only: `verify/spin/**` plans the spin/protocol jobs and their mapped
+  tests, not CodeQL or packaging.
+- Zero selected tests: when the selector ran and named no tests, pytest does
+  not silently become the full suite. Full-scope runs (push to `main`, release
+  folds) still run the full suite.
+
+`tools/check_pins.py` is a blocking check, so it is precision-biased: it fails
+only when a `si4ai/.github` reference is not one shared full commit SHA.
+
+OS test applicability (`rco tests --os windows`) is computed once in the
+Linux `select` job. When no Windows tests apply, `pytest_windows` is left out
+of the plan. When the outer selection succeeded, `pytest_os.yml` skips its own
+select runner and uses the passed result (`preselected`).

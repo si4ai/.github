@@ -152,8 +152,8 @@ class TestGatePlanScopedSelection(unittest.TestCase):
             d = Path(td)
             (d / "src" / "pkg").mkdir(parents=True)
             res_empty = gp.select_for_changes(["src/pkg/core.py"], d, test_selector=lambda _: [])
-            self.assertEqual(res_empty["pytest_mode"], "full")
-            self.assertIn("0 selected tests", res_empty["pytest_fallback_reason"])
+            self.assertEqual(res_empty["pytest_mode"], "none")
+            self.assertIn("0 tests", res_empty["pytest_fallback_reason"])
 
             def boom(_):
                 raise RuntimeError("rco crashed")

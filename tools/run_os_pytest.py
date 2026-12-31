@@ -294,7 +294,8 @@ def judge_os_jobs(
 
     sel = needs.get("select") or {}
     sel_res = str(sel.get("result") or "")
-    if sel_res and sel_res != "success":
+    preselected = parse_bool(os.environ.get("PRESELECTED"), default=False)
+    if sel_res and sel_res != "success" and not (preselected and sel_res == "skipped"):
         errors.append(f"select job did not succeed: {sel_res}")
 
     for job in OS_JOB_NAMES:
@@ -411,7 +412,8 @@ def judge_os_legs(
 
     sel = needs.get("select") or {}
     sel_res = str(sel.get("result") or "")
-    if sel_res and sel_res != "success":
+    preselected = parse_bool(os.environ.get("PRESELECTED"), default=False)
+    if sel_res and sel_res != "success" and not (preselected and sel_res == "skipped"):
         errors.append(f"select job did not succeed: {sel_res}")
 
     for job in OS_JOB_NAMES:

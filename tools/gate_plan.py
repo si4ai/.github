@@ -148,7 +148,10 @@ def select_for_changes(
     Supports declarative [path_map], [code_buckets], [job_inputs], and [[rule]]
     tables in ci/test-select.toml. Enforces zero-test safety: if a code bucket
     is touched and test_selector returns 0 tests (or raises), pytest_mode falls
-    back to 'full' instead of passing on 0 tests.
+    back to 'full' only when the selector raises. A selector that ran and
+    returned 0 tests is an explicit empty selection: pytest_mode is 'none'
+    (or 'mapped' when other changed files map to tests), never a silent full
+    run. Callers that did not run a selector still get 'full' (recall-biased).
     """
     sel_cfg = load_select_config(root)
     job_inputs = rp.load_job_inputs(root)
@@ -229,10 +232,17 @@ def select_for_changes(
                 selected_tests = []
             else:
                 if not picked:
-                    # mapped tests do not cover the changed code files.
-                    pytest_mode = "full"
-                    fallback_reason = "code bucket touched with 0 selected tests; falling back to full pytest"
-                    selected_tests = []
+                    # The selector ran and named no test. That is an explicit
+                    # empty selection, not a reason to run the whole suite;
+                    # mapped tests for other changed files still run.
+                    if mapped_tests:
+                        pytest_mode = "mapped"
+                        selected_tests = sorted(mapped_tests)
+                    else:
+                        pytest_mode = "none"
+                        selected_tests = []
+                        flags[fallback_job] = "false"
+                    fallback_reason = "code bucket touched and the selector returned 0 tests; running no pytest"
                 else:
                     pytest_mode = "selected"
                     selected_tests = sorted(set(picked) | mapped_tests)
@@ -439,8 +449,18 @@ def main(argv: list[str]) -> int:
         changed = [p for p in args[1:] if not p.startswith("--")]
         if not changed and raw_changed:
             changed = [line.strip() for line in raw_changed.splitlines() if line.strip()]
-        res = select_for_changes(changed, root)
+        import change_class as cc  # noqa: E402 - sibling module
+
+        selector = None if os.environ.get("GATE_SELECT_RCO", "1") == "0" else cc.rco_selector(root, dict(os.environ))
+        res = select_for_changes(changed, root, test_selector=selector)
+
+        files = sorted({f.strip().removeprefix("./") for f in changed if f and f.strip()})
+        res = cc.apply_narrowing(res, files, root, dict(os.environ), load_select_config(root))
+        print(f"change class: {res.get('change_class', 'paths')}", file=sys.stderr)
+        if res.get("pin_change"):
+            print(f"pin change: {res['pin_change']['reason']}", file=sys.stderr)
         _write_outputs([
+            ("change_class", str(res.get("change_class", "paths"))),
             ("selected", json.dumps(res["flags"], sort_keys=True, separators=(",", ":"))),
             ("pytest_mode", res["pytest_mode"]),
             ("selected_tests", json.dumps(res["selected_tests"], separators=(",", ":"))),
@@ -451,6 +471,9 @@ def main(argv: list[str]) -> int:
     if cmd == "plan":
         flags = json.loads(os.environ.get("SELECTED") or "{}")
         jobs = plan(flags, dict(os.environ), load_config(root))
+        import change_class as cc  # noqa: E402 - sibling module
+
+        jobs = cc.drop_empty_os_jobs(jobs, dict(os.environ))
         _write_outputs([("plan", json.dumps(jobs, separators=(",", ":")))])
         return 0
     if cmd == "judge":
