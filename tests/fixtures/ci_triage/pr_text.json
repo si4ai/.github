@@ -1,0 +1,3 @@
+{
+  "log": "##[group]Run python tools/check_pr_text.py event\npython tools/check_pr_text.py event\n##[endgroup]\npr-text hygiene FAIL: 2 hit(s) in 2 text(s)\n  PR #42 title:1: personal name token\n  PR #42 body:7: home path with a login name\nEdit the text above. GitHub keeps the old revision in the edit history;\n##[error]Process completed with exit code 1.\n"
+}
