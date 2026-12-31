@@ -7,4 +7,3 @@
 always = ["hygiene", "role_trailer", "hidden_code", "codeql"]
 flagged = ["fixtures"]
 into_main = ["fixtures_windows"]
-event_jobs.pull_request = ["pr_text"]

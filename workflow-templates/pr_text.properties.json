@@ -1,0 +1,12 @@
+{
+  "name": "si4ai PR text checks",
+  "description": "Check PR titles and descriptions separately from code CI.",
+  "iconName": "python",
+  "categories": [
+    "Python",
+    "CI"
+  ],
+  "filePatterns": [
+    "pyproject.toml$"
+  ]
+}

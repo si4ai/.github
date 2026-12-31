@@ -12,13 +12,14 @@ pull-request title and body. --staged scans index blobs the same way.
 range too). --selftest runs a planted fixture in the caller and exits
 0 only when the expected kinds are reported.
 
-Findings name the kind and the path or commit, never the matched text.
+Findings name the kind and path:line or commit, never the matched text.
 This is a visible report, not a merge gate; --strict exits 1 when any
 are found.
 
 Options come from flags or from ci/hygiene.toml (optional). There are
 no product-specific defaults. File-scan word lists stay per repo
-(words_file and words). exclude, marks_allowed, deny_list and
+(words_file and words), plus technical entries marked for check_hygiene
+in tools/common_allow.txt. exclude, marks_allowed, deny_list and
 selftest_fixture are optional caller config.
 
 git only, no network. standard library only.
@@ -36,6 +37,7 @@ fixture is missing. a git failure or bad config exits 2.
 from __future__ import annotations
 
 import argparse
+import bisect
 import ipaddress
 import json
 import re
@@ -496,11 +498,12 @@ def ordinary_words(
     allow is this repo's words file plus config extras, used for mid-line
     tokens. vocab is allow plus lower-case words in the tree, used at
     line and sentence starts, together with the bundled English words in
-    tools/english_words.txt. The shared tools/common_allow.txt list is
-    for check_pack and pr_text only; a file scan uses only this list.
+    tools/english_words.txt. Shared technical entries marked for
+    check_hygiene in tools/common_allow.txt also apply to this list.
     """
     allow = load_word_file(words_file)
     allow.update(w.casefold() for w in extra if w)
+    allow.update(common_allow.TECHNICAL)
     vocab = set(allow)
     try:
         raw = subprocess.check_output(
@@ -518,13 +521,13 @@ def ordinary_words(
     return allow, vocab
 
 
-def text_has_personal_name_token(
+def _personal_name_offsets(
     text: str, allow: set[str], vocab: set[str], *, title: bool = False
-) -> bool:
+) -> list[int]:
     """title=True: the first line is a title (a PR title or a commit subject),
     Title Case by convention, so each of its tokens takes the vocab test."""
     if not text:
-        return False
+        return []
     starts = {
         m.start(1)
         for rx in (_LINE_START_RE, _SENTENCE_START_RE)
@@ -535,6 +538,7 @@ def text_has_personal_name_token(
     if title:
         first = text.split("\n", 1)[0]
         heading |= {m.start() for m in _NAME_TOKEN_RE.finditer(first)}
+    offsets: list[int] = []
     for match in _NAME_TOKEN_RE.finditer(text):
         word = match.group(0).casefold()
         if match.start() in starts:
@@ -542,8 +546,14 @@ def text_has_personal_name_token(
         if match.start() in heading and word in vocab:
             continue
         if word not in allow:
-            return True
-    return False
+            offsets.append(match.start())
+    return offsets
+
+
+def text_has_personal_name_token(
+    text: str, allow: set[str], vocab: set[str], *, title: bool = False
+) -> bool:
+    return bool(_personal_name_offsets(text, allow, vocab, title=title))
 
 
 def kinds_in_text(
@@ -740,7 +750,107 @@ def _entries_from_raw_z(raw: bytes) -> list[_RawEntry]:
     return entries
 
 
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _decode_diff_path(value: str) -> str | None:
+    """decode the new-side path from a git diff +++ header."""
+    value = value.split("\t", 1)[0] if not value.startswith('"') else value.rstrip("\t")
+    if value == "/dev/null":
+        return None
+    if value.startswith('"') and value.endswith('"'):
+        raw = value[1:-1]
+        data = bytearray()
+        escapes = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13}
+        i = 0
+        while i < len(raw):
+            c = raw[i]
+            if c == "\\" and i + 1 < len(raw):
+                nxt = raw[i + 1]
+                octal = raw[i + 1:i + 4]
+                if len(octal) == 3 and all(ch in "01234567" for ch in octal):
+                    data.append(int(octal, 8))
+                    i += 4
+                    continue
+                if nxt in escapes:
+                    data.append(escapes[nxt])
+                else:
+                    data.extend(nxt.encode("utf-8"))
+                i += 2
+                continue
+            data.extend(c.encode("utf-8"))
+            i += 1
+        value = data.decode("utf-8", "replace")
+    return value[2:] if value.startswith("b/") else value
+
+
+def _parse_added(raw: bytes, fallback: str) -> tuple[str, list[str]]:
+    """Return the same added text as before and one file:line location per line."""
+    added: list[str] = []
+    locations: list[str] = []
+    path: str | None = None
+    line_no = 0
+    old_left = new_left = 0
+    git_line_reported = 0
+
+    def separator(part: str) -> str:
+        if part.endswith("\r\n"):
+            return "\r\n"
+        if part and part[-1] in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+            return part[-1]
+        return ""
+
+    physical_continuation = False
+    for part in raw.decode("utf-8", "replace").splitlines(keepends=True):
+        sep = separator(part)
+        ln = part[:-len(sep)] if sep else part
+        continuation = physical_continuation
+        physical_continuation = bool(sep and sep != "\n" and sep != "\r\n")
+
+        if not continuation:
+            in_hunk = old_left > 0 or new_left > 0
+            if in_hunk and ln.startswith("+"):
+                git_line_reported = line_no
+                line_no += 1
+                new_left -= 1
+            elif in_hunk and ln.startswith("-"):
+                old_left -= 1
+                git_line_reported = line_no
+            elif in_hunk and ln.startswith(" "):
+                git_line_reported = line_no
+                line_no += 1
+                old_left -= 1
+                new_left -= 1
+            elif ln.startswith("\\"):
+                git_line_reported = line_no
+            else:
+                git_line_reported = 0
+                hunk = _HUNK_RE.match(ln)
+                if hunk:
+                    old_left = int(hunk.group(1)) if hunk.group(1) is not None else 1
+                    line_no = int(hunk.group(2))
+                    new_left = int(hunk.group(3)) if hunk.group(3) is not None else 1
+                elif ln.startswith("+++ "):
+                    path = _decode_diff_path(ln[4:])
+                    old_left = new_left = 0
+                elif ln.startswith(("diff --git ", "diff --cc ", "diff --combined ")):
+                    path = None
+                    old_left = new_left = 0
+        if ln.startswith("+") and not ln.startswith("+++"):
+            added.append(ln[1:])
+            if path and git_line_reported > 0:
+                locations.append(f"{path}:{git_line_reported}")
+            else:
+                locations.append(fallback)
+    return "\n".join(added), locations
+
+
 def _commit_added(root: Path, rev: str) -> tuple[list[_RawEntry], str]:
+    paths, added, _locations = _commit_added_locations(root, rev)
+    return paths, added
+
+
+def _commit_added_locations(root: Path, rev: str) -> tuple[list[_RawEntry], str, list[str]]:
     names = _git(
         root,
         "diff-tree",
@@ -753,14 +863,117 @@ def _commit_added(root: Path, rev: str) -> tuple[list[_RawEntry], str]:
         rev,
     )
     paths = _entries_from_raw_z(names)
-    raw = _git(root, "show", "--format=", "--unified=0", "--no-renames", rev)
-    added_lines = [
-        ln[1:]
-        for ln in raw.decode("utf-8", "replace").splitlines()
-        if ln.startswith("+") and not ln.startswith("+++")
-    ]
-    return paths, "\n".join(added_lines)
+    raw = _git(
+        root, "show", "--format=", "--unified=0", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", rev,
+    )
+    added, locations = _parse_added(raw, f"git commit {rev[:12]} diff")
+    return paths, added, locations
 
+
+def _personal_name_lines(text: str, allow: set[str], vocab: set[str], title: bool = False) -> set[int]:
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    return {
+        bisect.bisect_right(starts, offset) - 1
+        for offset in _personal_name_offsets(text, allow, vocab, title=title)
+    }
+
+
+def _located_findings(
+    fallback: str,
+    text: str,
+    locations: list[str],
+    allow: set[str],
+    vocab: set[str],
+    *,
+    title: bool = False,
+    deny: tuple[str, ...] = (),
+    addresses: tuple[str, ...] = (),
+) -> list[Finding]:
+    """locate findings without changing which kinds the original scan detects."""
+    original = kinds_in_text(text, allow, vocab, title=title, deny=deny, addresses=addresses)
+    if not original:
+        return []
+    wanted = set(original)
+    lines = text.split("\n")
+    located: dict[str, list[Finding]] = {kind: [] for kind in original}
+    name_lines = _personal_name_lines(text, allow, vocab, title) if _NAME_KIND in wanted else set()
+
+    def location(i: int) -> str:
+        if i < len(locations) and locations[i]:
+            return locations[i]
+        return fallback
+
+    seen: set[tuple[str, str]] = set()
+
+    def append(kind: str, i: int) -> None:
+        where = location(i)
+        key = (kind, where)
+        if key not in seen:
+            seen.add(key)
+            located[kind].append(Finding(kind=kind, where=where))
+
+    for i, line in enumerate(lines):
+        if not line and i not in name_lines:
+            continue
+        if i in name_lines:
+            append(_NAME_KIND, i)
+        # Only inspect rules that the aggregate scan found; never echo content.
+        found: list[str] = []
+        if "non-documentation address" in wanted and text_has_forbidden_address(line, addresses):
+            found.append("non-documentation address")
+        if "home path with a login name" in wanted and text_has_personal_home_path(line):
+            found.append("home path with a login name")
+        if "email outside placeholder domains" in wanted and text_has_personal_email(line):
+            found.append("email outside placeholder domains")
+        if any(k.startswith("credential shape (") for k in wanted):
+            found.extend(f"credential shape ({c})" for c in credential_kinds(line))
+        if "deny-list" in wanted:
+            folded = line.casefold()
+            if any(word and word in folded for word in deny):
+                found.append("deny-list")
+        for kind in wanted:
+            if kind.startswith("typographic mark U+"):
+                mark = int(kind.rsplit("U+", 1)[1], 16)
+                if chr(mark) in line:
+                    found.append(kind)
+        for kind in found:
+            if kind in wanted:
+                append(kind, i)
+
+    # Some assignments and deny-list entries span more than one line.
+    if "credential shape (high-entropy-secret-assign)" in wanted:
+        kind = "credential shape (high-entropy-secret-assign)"
+        for m in _ASSIGN_RE.finditer(text):
+            if _high_entropy(m.group(1)) and "\n" in m.group(0):
+                match_start = m.start()
+                while match_start < m.end() and text[match_start].isspace():
+                    match_start += 1
+                append(kind, text.count("\n", 0, match_start))
+    if "deny-list" in wanted:
+        folded_text = text.casefold()
+        for word in deny:
+            if word and "\n" in word:
+                pos = folded_text.find(word)
+                while pos >= 0:
+                    # casefold can change length; use a line-by-line mapping.
+                    mapped = _fold_offset_line(text, pos)
+                    append("deny-list", mapped)
+                    pos = folded_text.find(word, pos + max(1, len(word)))
+
+    result: list[Finding] = []
+    for kind in original:
+        result.extend(located[kind] or [Finding(kind=kind, where=fallback)])
+    return result
+
+
+def _fold_offset_line(text: str, pos: int) -> int:
+    count = 0
+    for i, line in enumerate(text.split("\n")):
+        count += len(line.casefold()) + 1
+        if pos < count:
+            return i
+    return 0
 
 
 def _scan_text(
@@ -773,12 +986,10 @@ def _scan_text(
     deny: tuple[str, ...] = (),
     addresses: tuple[str, ...] = (),
 ) -> list[Finding]:
-    return [
-        Finding(kind=kind, where=where)
-        for kind in kinds_in_text(
-            text, allow, vocab, title=title, deny=deny, addresses=addresses
-        )
-    ]
+    locations = [f"{where}:{i}" for i, _ in enumerate(text.split("\n"), 1)]
+    return _located_findings(
+        where, text, locations, allow, vocab, title=title, deny=deny, addresses=addresses
+    )
 
 
 def _word_sets(root: Path, cfg: HygieneConfig) -> tuple[set[str], set[str]]:
@@ -788,22 +999,48 @@ def _word_sets(root: Path, cfg: HygieneConfig) -> tuple[set[str], set[str]]:
     return ordinary_words(root, words_path, cfg.extra_words)
 
 
+def _commit_findings(
+    root: Path, rev: str, allow: set[str], vocab: set[str], deny: tuple[str, ...], cfg: HygieneConfig
+) -> list[Finding]:
+    short = rev[:12]
+    _name, email, original = _commit_meta(root, rev)
+    body = drop_dependabot_trailer(email, original)
+    if email.strip() == _DEPENDABOT_ADDR:
+        message = []
+        git_line = 1
+        for part in original.splitlines(keepends=True):
+            content = part.splitlines()
+            line = content[0] if content else ""
+            if line.strip() != _DEPENDABOT_TRAILER:
+                message.append(f"git commit {short} message:{git_line}")
+            if part.endswith("\n"):
+                git_line += 1
+    else:
+        message = [f"git commit {short} message:{i}" for i, _ in enumerate(original.split("\n"), 1)]
+    return _located_findings(
+        f"git commit {short}", body, message, allow, vocab,
+        title=True, deny=deny, addresses=cfg.addresses,
+    )
+
+
+def _historical(location: str, short: str) -> str:
+    if location.startswith(f"git commit {short}"):
+        return location
+    return f"git commit {short}: {location}"
+
+
 def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Finding]:
     allow, vocab = _word_sets(root, cfg)
     deny = deny_words(root, cfg)
     findings: list[Finding] = []
     for rev in _rev_list(root, base, head):
         short = rev[:12]
-        _name, _email, body = _commit_meta(root, rev)
-        body = drop_dependabot_trailer(_email, body)
-        findings.extend(
-            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
-        )
-        paths, added = _commit_added(root, rev)
+        findings.extend(_commit_findings(root, rev, allow, vocab, deny, cfg))
+        paths, added, locations = _commit_added_locations(root, rev)
         for entry in paths:
             kind = junk_kind(entry.path)
             if kind:
-                findings.append(Finding(kind=f"junk file ({kind})", where=entry.path))
+                findings.append(Finding(kind=f"junk file ({kind})", where=f"git commit {short}: {entry.path}:1"))
             if not entry.mode.startswith("100"):
                 continue
             try:
@@ -811,8 +1048,11 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
             except OSError as exc:
                 raise OSError(f"cannot read blob {entry.oid}: {exc}") from exc
             if blob_has_bom(blob):
-                findings.append(Finding(kind="byte-order mark", where=entry.path))
-        findings.extend(_scan_text(f"git commit {short} diff", added, allow, vocab, deny=deny, addresses=cfg.addresses))
+                findings.append(Finding(kind="byte-order mark", where=f"git commit {short}: {entry.path}:1"))
+        findings.extend(_located_findings(
+            f"git commit {short} diff", added, [_historical(loc, short) for loc in locations],
+            allow, vocab, deny=deny, addresses=cfg.addresses,
+        ))
     return findings
 
 
@@ -821,14 +1061,20 @@ def _staged_paths(root: Path) -> list[_RawEntry]:
     return _entries_from_raw_z(raw)
 
 
+def _staged_added(root: Path) -> tuple[str, list[str]]:
+    raw = _git(
+        root, "diff", "--cached", "--unified=0", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff",
+    )
+    return _parse_added(raw, "staged diff")
+
+
 def _staged_added_text(root: Path) -> str:
-    raw = _git(root, "diff", "--cached", "--unified=0", "--no-renames")
-    added = [
-        ln[1:]
-        for ln in raw.decode("utf-8", "replace").splitlines()
-        if ln.startswith("+") and not ln.startswith("+++")
-    ]
-    return "\n".join(added)
+    return _staged_added(root)[0]
+
+
+def _mark_line(text: str, mark: int) -> int:
+    return text.count("\n", 0, text.index(chr(mark))) + 1
 
 
 def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
@@ -849,7 +1095,7 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
             continue
         kind = junk_kind(entry.path)
         if kind:
-            findings.append(Finding(kind=f"junk file ({kind})", where=entry.path))
+            findings.append(Finding(kind=f"junk file ({kind})", where=f"{entry.path}:1"))
         if not entry.mode.startswith("100"):
             continue
         try:
@@ -857,20 +1103,21 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
         except OSError as exc:
             raise OSError(f"cannot read staged blob {entry.oid}: {exc}") from exc
         if blob_has_bom(blob):
-            findings.append(Finding(kind="byte-order mark", where=entry.path))
+            findings.append(Finding(kind="byte-order mark", where=f"{entry.path}:1"))
         if b"\0" in blob[:8000]:
             continue
         if path_is_under(entry.path, cfg.marks_allowed):
             mark = None
         else:
-            mark = text_mark(blob.decode("utf-8", "replace"))
+            decoded = blob.decode("utf-8", "replace")
+            mark = text_mark(decoded)
         if mark is not None:
-            findings.append(Finding(kind=f"typographic mark U+{mark:04X}", where=entry.path))
-    added = _staged_added_text(root)
-    for kind in kinds_in_text(added, allow, vocab, deny=deny, addresses=cfg.addresses):
-        if kind.startswith("typographic mark"):
+            findings.append(Finding(kind=f"typographic mark U+{mark:04X}", where=f"{entry.path}:{_mark_line(decoded, mark)}"))
+    added, locations = _staged_added(root)
+    for item in _located_findings("staged diff", added, locations, allow, vocab, deny=deny, addresses=cfg.addresses):
+        if item.kind.startswith("typographic mark"):
             continue
-        findings.append(Finding(kind=kind, where="staged diff"))
+        findings.append(item)
     return findings
 
 
@@ -894,6 +1141,44 @@ def scan_event(event_path: Path, allow: set[str], vocab: set[str]) -> list[Findi
     return findings
 
 
+def _path_has_email(where: str) -> bool:
+    # A file extension can hide the email domain from the normal email rule.
+    for match in EMAIL_RE.finditer(where):
+        addr = match.group(1)
+        at = addr.index("@")
+        for i in range(at + 1, len(addr)):
+            if addr[i] == "." and text_has_personal_email(addr[:i]):
+                return True
+    return False
+
+
+def safe_findings(findings: list[Finding], deny: tuple[str, ...] = ()) -> list[Finding]:
+    """escape control characters and hide sensitive data embedded in file paths."""
+    safe: list[Finding] = []
+    for item in findings:
+        where = item.where
+        folded = where.casefold()
+        sensitive = (
+            text_has_forbidden_address(where)
+            or text_has_personal_home_path(where)
+            or text_has_personal_email(where)
+            or _path_has_email(where)
+            or bool(credential_kinds(where))
+            or any(word and word in folded for word in deny)
+        )
+        if sensitive:
+            commit = re.match(r"git commit ([0-9a-f]+): ", where)
+            line = re.search(r":(\d+)$", where)
+            prefix = f"git commit {commit.group(1)}: " if commit else ""
+            where = prefix + "<redacted path>" + (f":{line.group(1)}" if line else "")
+        where = "".join(
+            ch if 32 <= ord(ch) < 127 else ch.encode("unicode_escape").decode("ascii")
+            for ch in where
+        )
+        safe.append(replace(item, where=where))
+    return safe
+
+
 def to_markdown(findings: list[Finding], base: str, head: str) -> str:
     lines = [f"hygiene report: {base[:12]}..{head[:12]}", ""]
     if not findings:
@@ -904,7 +1189,7 @@ def to_markdown(findings: list[Finding], base: str, head: str) -> str:
     for item in findings:
         lines.append(f"- {item.kind} in {item.where}")
     lines.append("")
-    lines.append("the report names the kind and the path or commit, never the matched text.")
+    lines.append("the report names the kind and path:line or commit, never the matched text.")
     lines.append("")
     return "\n".join(lines)
 
@@ -1000,7 +1285,7 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             continue
         kind = junk_kind(where)
         if kind:
-            findings.append(Finding(kind=f"junk file ({kind})", where=where))
+            findings.append(Finding(kind=f"junk file ({kind})", where=f"{where}:1"))
         try:
             data = path.read_bytes()
         except OSError:
@@ -1008,17 +1293,17 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
         if not data:
             continue
         if blob_has_bom(data):
-            findings.append(Finding(kind="byte-order mark", where=where))
+            findings.append(Finding(kind="byte-order mark", where=f"{where}:1"))
         if len(data) > MAX_BYTES or b"\0" in data[:8192]:
             continue
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for item in kinds_in_text(text, allow, vocab, deny=deny, addresses=cfg.addresses):
-            if item.startswith("typographic mark") and path_is_under(where, cfg.marks_allowed):
+        for item in _scan_text(where, text, allow, vocab, deny=deny, addresses=cfg.addresses):
+            if item.kind.startswith("typographic mark") and path_is_under(where, cfg.marks_allowed):
                 continue
-            findings.append(Finding(kind=item, where=where))
+            findings.append(item)
     return findings
 
 
@@ -1030,12 +1315,7 @@ def scan_commit_messages(
     deny = deny_words(root, cfg)
     findings: list[Finding] = []
     for rev in _rev_list(root, base, head):
-        short = rev[:12]
-        _name, _email, body = _commit_meta(root, rev)
-        body = drop_dependabot_trailer(_email, body)
-        findings.extend(
-            _scan_text(f"git commit {short}", body, allow, vocab, title=True, deny=deny, addresses=cfg.addresses)
-        )
+        findings.extend(_commit_findings(root, rev, allow, vocab, deny, cfg))
     return findings
 
 
@@ -1203,6 +1483,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"check_hygiene: {exc}", file=sys.stderr)
         return 2
+    findings = safe_findings(findings, deny_words(root, cfg))
     if args.json:
         payload = {
             "base": base,

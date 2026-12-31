@@ -3,7 +3,8 @@
 check_pack (and through it check_pr_text) reads it through common_allow.py:
 [anywhere] words pass mid-line, [line_start] words pass only where sentence
 case puts a capital, [address] holds exact product versions shaped like an
-IP. check_hygiene file scans do not: they use only the caller's word file.
+IP. check_hygiene file scans use the caller's word file plus entries marked
+# check_hygiene.
 A broken file fails loudly.
 """
 from __future__ import annotations
@@ -78,11 +79,14 @@ class CheckHygieneReadsTheData(unittest.TestCase):
             words = Path(tmp) / "words.txt"
             words.write_text("trees\n", encoding="utf-8")
             allow, vocab = check_hygiene.ordinary_words(Path(tmp), words, ("extra",))
-        self.assertEqual(allow, {"trees", "extra"})
+        self.assertEqual(allow, {"trees", "extra"} | common_allow.TECHNICAL)
         # Use a word the name-token scan can see: the list also holds two-letter
         # words (by, db, go), which are never name tokens, and set order varies
         # with the hash seed, so next(iter(...)) made this test fail at random.
-        sample = min(w for w in common_allow.ANYWHERE if len(w) >= 3 and w.isascii() and w.isalpha())
+        sample = min(
+            w for w in common_allow.ANYWHERE - common_allow.TECHNICAL
+            if len(w) >= 3 and w.isascii() and w.isalpha()
+        )
         self.assertNotIn(sample, allow)
         self.assertTrue(
             check_hygiene.text_has_personal_name_token(
