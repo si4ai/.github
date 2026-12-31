@@ -213,6 +213,40 @@ Each repo keeps its own release flow for now:
 The Python build, tag and PyPI release moves here only when a third repo
 needs it. Non-Python repos will not call it.
 
+## Classifiers
+
+`hygiene_personal_names` (v0001) is a **shadow-only, opt-in** classifier for
+mid-line title-case name tokens. It runs only inside a local
+`tools/check_hygiene.py` invocation when shadow logging is enabled, using the
+standard library in `tools/hygiene_shadow.py`. CI workflows, git hooks and
+default local runs do not enable it. This repository uses no classifier live.
+The classifier test fixture under `tests/fixtures/hygiene_shadow/` exists only
+for parity tests.
+
+```sh
+python3 tools/check_hygiene.py --root . --tree --shadow-log ../hygiene-shadow.jsonl
+python3 tools/check_hygiene.py --root . --tree --shadow-log ../hygiene-shadow.jsonl --shadow-model ../hygiene_personal_names/v0001
+```
+
+- `--shadow-log PATH` or `HYGIENE_SHADOW_LOG`: append redacted JSONL records.
+  Off by default. A command-line flag overrides its environment variable.
+- `--shadow-model PATH` or `HYGIENE_SHADOW_MODEL`: optional artifact directory
+  containing `manifest.json`, `head.json`, `calibrator.json` and `profiles.json`.
+  Without a model, records are still written and the classifier fields are null.
+
+Records are local and must not be committed or uploaded. Use a path outside the
+repository, under its `.git` directory, or in an ignored file. A scanned file,
+commit message or pull-request field that trips a hard rule (secrets, emails,
+home paths, addresses or the deny list) produces no shadow records. Shadow
+errors never change hygiene findings or the exit code. The static allow list
+and the static heuristic remain the active check across all history.
+
+The precision profile is precision-biased: it flags technical words less often,
+at the cost of missing some personal names. On its first locked test it raised
+precision from 0.389 to 0.760 while recall dropped from 1.000 to 0.911. Those
+positive examples were synthetic, so shadow data is collected before any
+decision to replace the static heuristic.
+
 ## Shared checks, one page each
 
 Each has its own page under `docs/`:
