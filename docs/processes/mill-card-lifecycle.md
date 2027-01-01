@@ -13,8 +13,12 @@ page does not change it.
   the release branch.
 - `shipped`: Release moves the release's cards to `shipped` after
   deploy (PyPI, install and skill sync).
-- `done`: Gardener moves them to `done` after the post-ship remeasure
-  passes.
+- `done`: Gardener moves its remeasured cards to `done` after a passing
+  remeasure (GO on `the-mill` and `rco`). Auditor moves `aed` cards to
+  `done` after its post-release remeasure passes. `hc` remeasure cards
+  stay open until Boxwatch reports. Release closes shipped cards that need
+  no remeasure. See
+  [release-flow.md](../release-flow.md#outcome-remeasure-owners).
 - `retire`: a superseded, proven not-a-bug, or stale card is retired
   immediately.
 
