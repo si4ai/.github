@@ -1,7 +1,7 @@
 # CI setup
 
 How CI is wired in the si4ai repos. This page describes the shared CI
-merged in si4ai/.github at `1478f5fb`. Product repos that have not adopted
+merged in si4ai/.github at `643eeed1`. Product repos that have not adopted
 it still run their older callers (see "What each repo runs"). It does not
 repeat the release flow: see [release-flow.md](release-flow.md) for how
 work reaches `main`, [reuse-pass.md](reuse-pass.md) for skipping jobs that
@@ -408,17 +408,15 @@ from a separate scheduled or manual workflow
 
 | Repo | Shared `ci-core.yml` rollout | Repo-specific suites | Validator pass |
 | :--- | :--- | :--- | :--- |
-| `agent-efficiency-dashboard` | uses `ci-core.yml` on `main`: thin `ci.yml` and separate `pr_text.yml`, pinned to `6f06041`. Updating to `1478f5fb` is pending. Older release branches keep their old caller. No merge queue. | CLI smoke checks | none required by a ruleset |
-| `the-mill` | **Pending** Validator central sign-off | `pytest_sql` / `sql_book`, `protocol_select` (SPIN), `mill_cli_smoke` | `validator` status, `main` ruleset |
-| `repo-context-optimizer` | **Pending** Validator central sign-off | `readme_ledger`, `config_tamper`, `protocol_select` | `validator` status, `main` ruleset |
-| `hybrid-classifier` | **Pending** Validator central sign-off | classifier accuracy and protocol checks | `validator` status |
-| `md2xarticle` | **Pending** Validator central sign-off | `offline` | `validator_pass` |
+| `agent-efficiency-dashboard` | Shared stack on `main`: thin `ci.yml`, separate `pr_text.yml` and daily `pytest-os.yml`. No merge queue. | CLI smoke checks | none required by a ruleset |
+| `the-mill` | Shared stack on `release/0.9.7`; `main` keeps the older caller until that fold | `pytest_sql` / `sql_book`, `protocol_select` (SPIN), `mill_cli_smoke` | `validator` and `validator_pass` |
+| `repo-context-optimizer` | Shared stack on `main` | `readme_ledger`, `config_tamper`, `protocol_select` | Validator Pass required by Release before the fold |
+| `hybrid-classifier` | Shared stack on `main` | `protocol_conformance` | Validator Pass required by Release before the fold |
+| `md2xarticle` | Shared stack on `release/0.2.1`; `main` keeps the older caller until that fold | `offline` | Validator pass by the `grok-bot` desk |
 | `si4ai/.github` | Own `ci.yml`; calls its local `ci-core.yml` as the live `core_fixture` | workflow and policy fixture suite | none (merges on green CI) |
 
-Pending repos still run their previous CI. After Validator signs off on
-the central changes, each pending repo migrates, and Validator runs its
-normal pass on each migrated repo that has not been validated. Release and
-Auditor give input for the parts they own; Validator gives the final pass.
+Each repo's own workflow files carry its current pin. Release and Auditor
+give input for the parts they own; Validator gives the final pass.
 
 ## Change classes and filter tradeoffs
 
