@@ -65,18 +65,10 @@ def gh_argv() -> list[str]:
     return [exe or "gh"]
 
 
-def gh_args(args: list[str]) -> list[str]:
-    """Quote cmd.exe metacharacters (such as & in API query strings) for a .cmd shim."""
-    if len(gh_argv()) > 1:
-        return ['"' + a.replace('"', '\"') + '"' if any(c in a for c in '&|<>^()') else a
-                for a in args]
-    return args
-
-
 def gh(args: list[str], cwd: Path | None = None, timeout: int = 120, ok_fail: bool = False):
     """Run gh and return (returncode, stdout, stderr); raise an actionable error on failure."""
     try:
-        p = subprocess.run([*gh_argv(), *gh_args(args)], capture_output=True, check=False, timeout=timeout,
+        p = subprocess.run([*gh_argv(), *args], capture_output=True, check=False, timeout=timeout,
                            cwd=str(cwd) if cwd else None)
     except FileNotFoundError as exc:
         raise HelperError("gh (GitHub CLI) is not installed or not on PATH. Install it from "
@@ -108,8 +100,23 @@ def gh_error(args: list[str], code: int, text: str) -> HelperError:
     return HelperError(f"{where} failed (exit {code}): {detail}. Fix the cause above and retry.")
 
 
+def api_argv(path: str) -> list[str]:
+    """gh api arguments; query strings move to -f fields so no argument holds '&'.
+
+    cmd.exe splits .cmd shim arguments on &, and quoting is unreliable there.
+    """
+    if "?" not in path:
+        return ["api", path]
+    base, query = path.split("?", 1)
+    argv = ["api", "-X", "GET", base]
+    for pair in query.split("&"):
+        if pair:
+            argv += ["-f", pair]
+    return argv
+
+
 def api(path: str, ok_404: bool = False):
-    code, out, err = gh(["api", path], ok_fail=ok_404)
+    code, out, err = gh(api_argv(path), ok_fail=ok_404)
     if code:
         if ok_404 and ("404" in err or "not found" in err.lower()):
             return None

@@ -26,6 +26,15 @@ with open(os.environ["FAKE_GH_LOG"], "a") as fh:
     fh.write(json.dumps(args) + "\n")
 state_path = os.environ["FAKE_GH_STATE"]
 state = json.load(open(state_path))
+if args[:1] == ["api"] and "-f" in args:
+    # api -X GET PATH -f k=v ... : fold fields back into the query string.
+    rest = args[1:]
+    method = rest[:2] == ["-X", "GET"]
+    if method:
+        rest = rest[2:]
+    fields = [rest[i + 1] for i, a in enumerate(rest) if a == "-f"]
+    base = rest[0]
+    args = ["api", base + (("?" if "?" not in base else "&") + "&".join(fields) if fields else "")]
 mode = state.get("mode", "ok")
 def out(obj):
     print(json.dumps(obj)); sys.exit(0)
