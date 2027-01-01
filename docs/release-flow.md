@@ -556,7 +556,7 @@ merge-gate status. Gardener posts at most one comment per reviewed sha.
 The comment uses a compact fixed schema:
 
 - verdict: `CLEAN`, `PASS WITH WARNINGS` or `FAIL`.
-- measurement type: `tool-level`, `cold-agent` or `unmeasured`.
+- measurement type: `cold-agent-ab`, or `unmeasured` with the reason.
 - `measured_sha` and `pr_head_sha`: note a bump-only diff, or flag the
   comment stale if code changed.
 - a summary of checks and timings.
@@ -579,35 +579,43 @@ Every gardener remeasure, before a fold or after a ship, measures the
 same four parts and reports each one against the prior PyPI release as
 the baseline. The report goes in the remeasure comment above.
 
-1. **Correctness and regression.** Run every new or changed CLI flow
-   named on the release's cards end to end on the installed release.
-   Then run the unchanged core commands and confirm they behave as on
-   the prior PyPI release.
-2. **Token efficiency.** `tw` cap compression
-   (`shown_bytes / out_bytes`), the count of no-op wakes (FYI hold
-   events and replayed letters already handled), and the payload bytes
-   of `sync` and `todo list`.
-3. **Performance.** `tw` wrapper overhead, p50 and p95 latency of the
-   core RPCs (`send`, `sync`, `todo`), and CI wall time of the pytest
-   jobs with the selected-test ratio (`path=selected` against
-   `path=full-suite`). Name the resource that is the bottleneck when
-   one is pegged.
-4. **Docs and skill parity.** Each shipped skill (`mill-desk` for
-   the-mill) and each command's `--help` match the shipped flags, with no
-   stale steps.
+Run a cold agent or subagent on the prior PyPI release and another on
+the candidate, using the same real tasks, and compare their actual
+outcomes.
+
+1. **Task completion (A/B).** The cold agent or subagent completes new
+   or changed flows using only docs, skills and `--help`.
+2. **Error recovery (`<=1` retry).** The cold agent recovers from misuse
+   or refused-flag errors via `--help` and error text in at most 1 retry,
+   without churning.
+3. **Agent token efficiency (A/B).** Tokens, messages and tool calls to
+   the first correct verb, baseline against candidate.
+4. **Docs, skill and `--help` parity (product/doc delta).** Shipped
+   skills (`mill-desk` for the-mill), docs and `--help` match the shipped
+   flags, with no stale steps. Record each concrete doc, skill, `--help`
+   or error-message fix landed, or filed as a `loop:2` todo.
 
 A part that does not apply to the release is reported as not
 applicable, with the reason, rather than left out. A regression in any
 part is a finding handed to the owning desk.
 
+Other checks belong to their owners:
+
+- Validator / CI: `pytest`, CI, wheel/`twine`, SPIN, functional CLI
+  regression and merge-gate verdicts.
+- Builder / Validator: RPC latency (p50 and p95) and CI wall-time
+  benchmarks, including the selected-test ratio.
+- Auditor (`aed`): ongoing cross-desk `tw`/wake/payload telemetry and
+  `tw` wrapper overhead.
+
 ## Outcome remeasure, card closing and issue handoff
 
 We remeasure outcomes, and gardener is the primary desk that
-remeasures.
+remeasures Loop-1 agent UX.
 
-- **Card closing.** Gardener closes cards that require a remeasure once
-  verified. The release desk closes all other shipped cards in the
-  release scope at post-ship.
+- **Card closing.** Gardener closes only cards whose done-check is a
+  Loop-1 UX A/B remeasure, once that remeasure passes. The release desk
+  closes all other shipped cards in the release scope at post-ship.
 - **Issue handoff.** Any bugs or shortcomings surfaced by CI, a
   validator Pass or a remeasure are handed off to the owning builder
   (builder, gardener for docs and skills, `wall-ui`, typesetter,
