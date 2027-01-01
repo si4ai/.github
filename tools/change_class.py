@@ -191,6 +191,41 @@ def classify_shared(shared: Path | None, old: str, new: str) -> tuple[str, list[
     return "broad", paths, "shared change is not a known narrow class"
 
 
+def pytest_targets(entries) -> list[str]:
+    """Keep only .py file targets and their pytest ::node ids."""
+    targets = []
+    for entry in entries or []:
+        if entry:
+            target = str(entry)
+            if target.split("::", 1)[0].endswith(".py"):
+                targets.append(target)
+    return targets
+
+
+def filter_test_plan(res: dict) -> dict:
+    """keep only python pytest targets; if none remain, run the full suite."""
+    updates: dict[str, list[str]] = {}
+    for key in ("selected_tests", "mapped_tests"):
+        if key in res:
+            original = res[key] or []
+            filtered = pytest_targets(original)
+            if filtered != list(original):
+                updates[key] = filtered
+    if not updates:
+        return res
+    out = dict(res)
+    out.update(updates)
+    if (
+        res.get("selected_tests")
+        and not out.get("selected_tests")
+        and res.get("pytest_mode") in ("selected", "mapped")
+    ):
+        out["pytest_mode"] = "full"
+        out["flags"] = {**(res.get("flags") or {}), "pytest": "true"}
+        out["pytest_fallback_reason"] = "no selected pytest target is a .py file; falling back to full pytest"
+    return out
+
+
 def _is_heavy(job: str) -> bool:
     return job.startswith(HEAVY_PREFIXES)
 
@@ -198,7 +233,7 @@ def _is_heavy(job: str) -> bool:
 def narrow_pin_only(res: dict, cls: str) -> dict:
     flags = dict(res["flags"])
     if cls == "broad":
-        return res
+        return filter_test_plan(res)
     for job in list(flags):
         if _is_heavy(job):
             flags[job] = "false"
@@ -212,7 +247,7 @@ def narrow_pin_only(res: dict, cls: str) -> dict:
                 flags[job] = res["flags"].get(job, "false")
     out = dict(res)
     out.update(flags=flags, pytest_mode=mode, selected_tests=tests, codeql_languages=[])
-    return out
+    return filter_test_plan(out)
 
 
 def is_ordinary_doc(path: str) -> bool:
@@ -232,7 +267,7 @@ def is_ordinary_doc(path: str) -> bool:
 def narrow_docs_only(res: dict, files: list[str]) -> dict:
     """Ordinary docs run doc/hygiene checks only; declared mapped tests stay."""
     if not files or not all(is_ordinary_doc(f) for f in files):
-        return res
+        return filter_test_plan(res)
     flags = dict(res["flags"])
     mapped = list(res.get("mapped_tests") or [])
     for job in list(flags):
@@ -248,13 +283,13 @@ def narrow_docs_only(res: dict, files: list[str]) -> dict:
         out["selected_tests"] = []
     out["codeql_languages"] = []
     out["docs_only"] = True
-    return out
+    return filter_test_plan(out)
 
 
 def narrow_spin_only(res: dict, files: list[str], sel_cfg: dict) -> dict:
     """verify/spin/** only: the spin/protocol jobs plus their mapped tests."""
     if not files or not all(f.startswith("verify/spin/") for f in files):
-        return res
+        return filter_test_plan(res)
     flags = dict(res["flags"])
     spin_jobs = {
         j for j in flags
@@ -284,7 +319,7 @@ def narrow_spin_only(res: dict, files: list[str], sel_cfg: dict) -> dict:
         flags["pytest"] = "false"
         out["pytest_mode"] = "none"
         out["selected_tests"] = []
-    return out
+    return filter_test_plan(out)
 
 
 def apply_narrowing(
@@ -303,19 +338,20 @@ def apply_narrowing(
         if pins:
             cls, shared_paths, reason = classify_shared(shared_root(root, env), *pins)
             out = narrow_pin_only(out, cls)
+            out = dict(out)
             out["change_class"] = f"pin-{cls}"
             out["pin_change"] = {"old": pins[0], "new": pins[1], "shared_paths": shared_paths, "reason": reason}
-            return out
-    docs = narrow_docs_only(out, files)
-    if docs is not out:
+            return filter_test_plan(out)
+    if files and all(is_ordinary_doc(f) for f in files):
+        docs = dict(narrow_docs_only(out, files))
         docs["change_class"] = "docs"
-        return docs
-    spin = narrow_spin_only(out, files, sel_cfg)
-    if spin is not out:
+        return filter_test_plan(docs)
+    if files and all(f.startswith("verify/spin/") for f in files):
+        spin = dict(narrow_spin_only(out, files, sel_cfg))
         spin["change_class"] = "spin"
         spin["docs_only"] = False
-        return spin
-    return out
+        return filter_test_plan(spin)
+    return filter_test_plan(out)
 
 
 def drop_empty_os_jobs(jobs: list[str], env: dict[str, str]) -> list[str]:
@@ -368,12 +404,21 @@ def rco_selector(root: Path, env: dict[str, str]):
             raise SelectorError(f"rco tests wrote invalid json ({exc})") from exc
         mode = report.get("select") if isinstance(report, dict) else None
         if mode == "all":
-            return [str(t) for t in (report.get("all_tests") or report.get("tests") or []) if t] or ["tests"]
+            picked = pytest_targets(report.get("all_tests")) or pytest_targets(report.get("tests"))
+            if picked:
+                return picked
+            return pytest_targets(
+                sorted(
+                    p.relative_to(root).as_posix()
+                    for p in (root / "tests").rglob("*.py")
+                    if p.is_file()
+                )
+            )
         if mode not in ("tests", "none"):
             raise SelectorError(f"rco tests returned unknown select {mode!r}")
         if mode == "none":
             return []
-        return [str(t) for t in (report.get("tests") or []) if str(t).split("::", 1)[0].endswith(".py")]
+        return pytest_targets(report.get("tests") or [])
 
     return select
 
