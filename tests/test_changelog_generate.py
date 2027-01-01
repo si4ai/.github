@@ -343,6 +343,7 @@ class TestChangelogGenerate(unittest.TestCase):
         for key in ("GH_TOKEN", "GITHUB_TOKEN", "SI4AI_GH_APP_ROLE", "GH_APP_TOKEN_SCRIPT"):
             env.pop(key, None)
         env["PYTHONPATH"] = str(SRC)
+        env["AED_TELEMETRY_PATH"] = "off"
         env["MILL_TW_WATCH"] = "test"
         proc = subprocess.run(
             [

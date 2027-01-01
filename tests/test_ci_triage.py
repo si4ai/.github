@@ -335,7 +335,7 @@ class TriageCase(unittest.TestCase):
 class DispatchCase(unittest.TestCase):
     def cli(self, *args: str):
         env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONDONTWRITEBYTECODE="1",
-                   MILL_TW_WATCH="test", GH_TOKEN="test")
+                   MILL_TW_WATCH="test", GH_TOKEN="test", AED_TELEMETRY_PATH="off")
         return subprocess.run([sys.executable, "-m", "si4ai_cli", *args], env=env,
                               capture_output=True, text=True, timeout=30)
 

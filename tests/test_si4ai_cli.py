@@ -77,6 +77,7 @@ class CliCase(unittest.TestCase):
         env["FAKE_GH_LOG"] = str(self.gh_log)
         env["GH_APP_TOKEN_SCRIPT"] = str(self.helper)
         env["SI4AI_GH_APP_ROLE"] = "builder"
+        env["AED_TELEMETRY_PATH"] = "off"
         for key, value in extra.items():
             if value is None:
                 env.pop(key, None)

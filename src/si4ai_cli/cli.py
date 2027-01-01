@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .telemetry import recorded
+
 VERSION = "0.1.0"
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
 SCRIPTS = {("ship",): "release_ship.py", ("changelog",): "changelog_generate.py", ("validate", "preflight"): "validator_preflight.py", ("validate", "post"): "validator_post.py"}
@@ -163,6 +165,7 @@ def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
     raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship, validate, ci, pr and changelog.\n{USAGE}")
 
 
+@recorded(VERSION)
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help"):
