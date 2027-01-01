@@ -57,7 +57,7 @@ on:
         required: false
         default: none
       require_pyproject:
-        description: "fail when pyproject.toml is missing"
+        description: "fail when build_dir/pyproject.toml is missing"
         type: boolean
         required: false
         default: false
@@ -89,6 +89,21 @@ on:
         type: string
         required: false
         default: python -m build --outdir dist .
+      pre_build_command:
+        description: "bash command run before the build when dist_source is build; empty skips it"
+        type: string
+        required: false
+        default: ""
+      build_dir:
+        description: "relative package directory passed to python -m build --outdir dist; every build writes to dist/"
+        type: string
+        required: false
+        default: "."
+      artifact_name:
+        description: "artifact name for the uploaded dist; pass the same name as publish-pypi artifact"
+        type: string
+        required: false
+        default: "dist"
       dist_name:
         description: "distribution name as in the file names, e.g. repo_context_optimizer"
         type: string
@@ -163,8 +178,33 @@ jobs:
               ;;
             *) echo "release_build: unknown shared_tools $SHARED_TOOLS"; exit 2 ;;
           esac
+      - name: validate multi-package inputs
+        if: inputs.artifact_name != 'dist' || inputs.build_dir != '.'
+        shell: bash
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          BUILD_DIR: ${{ inputs.build_dir }}
+        run: |
+          set -eu
+          case "$ARTIFACT_NAME" in
+            ''|*[!A-Za-z0-9._-]*|[!A-Za-z0-9]*)
+              echo "release_build: artifact_name must be a nonempty safe name (letters, digits, '.', '_' or '-')"
+              exit 2
+              ;;
+          esac
+          invalid=0
+          case "$BUILD_DIR" in
+            ''|/*|-*) invalid=1 ;;
+          esac
+          case "/$BUILD_DIR/" in
+            */../*) invalid=1 ;;
+          esac
+          if [ "$invalid" = 1 ]; then
+            echo "release_build: build_dir must be a relative directory inside the checkout"
+            exit 2
+          fi
       - name: Package metadata is present
-        if: inputs.require_pyproject
+        if: inputs.require_pyproject && inputs.build_dir == '.'
         shell: bash
         run: |
           set -eu
@@ -252,10 +292,43 @@ jobs:
         with:
           name: ${{ inputs.dist_artifact }}
           path: dist/
+      - name: Pre-build command
+        if: inputs.dist_source == 'build' && inputs.pre_build_command != ''
+        shell: bash
+        env:
+          PRE_BUILD_COMMAND: ${{ inputs.pre_build_command }}
+          BUILD_DIR: ${{ inputs.build_dir }}
+        run: |
+          bash --noprofile --norc -eo pipefail -c "$PRE_BUILD_COMMAND"
+      # The pre-build command may generate the subdirectory package.
+      - name: subdirectory package metadata is present
+        if: inputs.require_pyproject && inputs.build_dir != '.'
+        shell: bash
+        env:
+          BUILD_DIR: ${{ inputs.build_dir }}
+        run: |
+          set -eu
+          if [ ! -f "$BUILD_DIR/pyproject.toml" ]; then
+            echo "release requires $BUILD_DIR/pyproject.toml; no package to publish yet."
+            exit 1
+          fi
       - name: Build sdist and wheel
-        if: inputs.dist_source == 'build'
+        if: inputs.dist_source == 'build' && inputs.build_dir == '.'
         shell: bash
         run: ${{ inputs.build_command }}
+      - name: Build sdist and wheel from build_dir
+        if: inputs.dist_source == 'build' && inputs.build_dir != '.' && inputs.build_command == 'python -m build --outdir dist .'
+        shell: bash
+        env:
+          BUILD_DIR: ${{ inputs.build_dir }}
+        run: |
+          python -m build --outdir dist "$BUILD_DIR"
+      - name: Refuse a custom build_command with build_dir
+        if: inputs.dist_source == 'build' && inputs.build_dir != '.' && inputs.build_command != 'python -m build --outdir dist .'
+        shell: bash
+        run: |
+          echo "release_build: build_dir requires the default build_command"
+          exit 2
       - name: Refuse an unknown dist_source
         if: inputs.dist_source != 'build' && inputs.dist_source != 'artifact'
         shell: bash
@@ -337,6 +410,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.upload_artifact == 'always' || (inputs.upload_artifact == 'tag' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         with:
-          name: dist
+          name: ${{ inputs.artifact_name }}
           path: dist/
           if-no-files-found: error
