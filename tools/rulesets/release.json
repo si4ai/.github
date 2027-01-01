@@ -53,6 +53,9 @@
           {
             "context": "ci_gate",
             "integration_id": 15368
+          },
+          {
+            "context": "pr_text / event"
           }
         ]
       }

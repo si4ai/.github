@@ -45,10 +45,6 @@
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
-            "context": "validator",
-            "integration_id": 5431726
-          },
-          {
             "context": "ci_gate",
             "integration_id": 15368
           }

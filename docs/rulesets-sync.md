@@ -1,8 +1,9 @@
 # Shared repo rulesets
 
-The release, main and tag rulesets for the-mill, repo-context-optimizer and
-md2xarticle are defined here, in `tools/rulesets/`, so the three repos run the
-same pipeline rules. A repo keeps only what truly differs, as an override.
+The release, main and tag rulesets for the-mill, repo-context-optimizer,
+md2xarticle, hybrid-classifier and agent-efficiency-dashboard are defined
+here, in `tools/rulesets/`, so the five repos run the same pipeline rules.
+A repo keeps only what truly differs, as an override.
 `tools/rulesets_sync.py` compares each repo's live rulesets with the template
 plus that override and prints the change plan. With `apply` it makes the
 changes through the GitHub rulesets API.
@@ -11,15 +12,16 @@ changes through the GitHub rulesets API.
 
 | File | Ruleset name | Applies to | Rules |
 | --- | --- | --- | --- |
-| `release.json` | `release` | `refs/heads/release/**` | pull request only (merge or squash, 0 approvals), no force push, no delete, required `ci_gate` with `do_not_enforce_on_create: true`; the admin role may bypass |
-| `main.json` | `main` | the default branch | no delete, no force push, pull request (squash or merge), required `validator` and `ci_gate` with strict up-to-date, merge queue (MERGE, ALLGREEN, 2 building, 1 to 4 merging) |
+| `release.json` | `release` | `refs/heads/release/**` | pull request only (merge or squash, 0 approvals), no force push, no delete, required `ci_gate` and `pr_text / event` with `do_not_enforce_on_create: true`; the admin role may bypass |
+| `main.json` | `main` | the default branch | no delete, no force push, pull request (squash or merge), required `ci_gate` only with strict up-to-date, merge queue (MERGE, ALLGREEN, 2 building, 1 to 4 merging) |
 | `tags.json` | `release tags` | `refs/tags/v*` | no update, no delete, no force push |
 
 The standing policy these encode:
 
-- A card PR onto `release/**` needs a green `ci_gate` and no Validator review.
-- A merge into `main` needs the Validator Pass (the `validator` check, and
-  `validator_pass` inside `ci_gate`) and the blocking Windows job, which
+- A card PR onto `release/**` needs a green `ci_gate` and `pr_text / event`,
+  and no Validator review.
+- A merge into `main` needs the Validator Pass (`validator_pass` inside
+  `ci_gate`) and the blocking Windows job, which
   `ci_gate` plans only for merges into main (`ci/gate.toml` `into_main`).
 - A rate limit fails red: the sync script exits non-zero and the error says it
   is a rate limit and when it resets.
@@ -45,11 +47,21 @@ and may set:
 | `enforcement` | replaces the template's value |
 | `rules` | map of rule type to `null` (drop the rule) or an object merged into that rule's `parameters` (a list replaces the template's list; a type the template lacks adds that rule) |
 
-Today the overrides are only for `main`:
+Today all five managed repos have an empty override (`{}`), so each uses the
+templates unchanged: the-mill, repo-context-optimizer, md2xarticle,
+hybrid-classifier and agent-efficiency-dashboard.
 
-- the-mill: its own required check list, and the admin-role pull-request bypass.
-- md2xarticle: required `ci_gate` only, without the `validator` check.
-- repo-context-optimizer: none.
+## Separate main-only rulesets
+
+Two repos keep their own main-only rulesets outside the shared template for
+the five PyPI repos, and have no override file:
+
+- `si4ai/.github` is the shared CI and tooling repo. It has no release
+  branches or tags. Its `main` requires `fixtures` (the self-test check) and
+  `ci_gate`, and uses the merge queue.
+- `si4ai/hc-registry` is a static site catalog published with `pages`. Its `main` requires one approving
+  review (`approvals=1`) plus `ci_gate` and `pr_text / event`, and has no
+  merge queue.
 
 ## Matching live rulesets
 
@@ -71,14 +83,14 @@ Dry run (reads only, prints the plan, writes nothing):
 
 ```
 GH_TOKEN=<token with Administration read> python3 tools/rulesets_sync.py plan \
-  --repos the-mill,repo-context-optimizer,md2xarticle
+  --repos the-mill,repo-context-optimizer,md2xarticle,hybrid-classifier,agent-efficiency-dashboard
 ```
 
 Apply (needs Administration write; show the plan to the owner and the
 Validator first):
 
 ```
-python3 tools/rulesets_sync.py apply --repos the-mill,repo-context-optimizer,md2xarticle
+python3 tools/rulesets_sync.py apply --repos the-mill,repo-context-optimizer,md2xarticle,hybrid-classifier,agent-efficiency-dashboard
 ```
 
 A second `apply` finds nothing to do.
@@ -88,7 +100,7 @@ A second `apply` finds nothing to do.
 `rulesets_sync.yml` is the shared workflow. It takes `repos` (empty means the
 calling repo) and `apply` (default false, so a call prints the plan). Apply is
 refused unless the caller ran on `main`. This repo's `rulesets_sync_self.yml`
-is a manual `workflow_dispatch` caller for the three repos, so one run in
+is a manual `workflow_dispatch` caller for the five repos, so one run in
 `si4ai/.github` covers all of them. A repo can also call the shared workflow
 for itself, pinned to a full commit sha as for the other shared workflows:
 
