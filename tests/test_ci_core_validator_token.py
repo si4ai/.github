@@ -10,8 +10,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import check_validator_pass as cvp  # noqa: E402
@@ -19,16 +17,23 @@ import check_validator_pass as cvp  # noqa: E402
 
 class ValidatorTokenTests(unittest.TestCase):
     def invoke(self, workflow: str, event_name: str, statuses: list[dict]):
-        data = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text())
-        steps = [
-            (job, step)
-            for job in data["jobs"].values()
-            for step in job.get("steps", [])
-            if "tools/check_validator_pass.py" in step.get("run", "")
-        ]
-        self.assertEqual(len(steps), 1)
-        job, step = steps[0]
-        env = {**(data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+        text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+        job_name = "validator" if workflow == "ci-core.yml" else "validator_pass"
+        blocks = text.split("\n  " + job_name + ":\n", 1)
+        self.assertEqual(len(blocks), 2)
+        lines = []
+        for line in blocks[1].splitlines():
+            if line.startswith("  ") and not line.startswith("   ") and line.strip():
+                break
+            lines.append(line)
+        job = "\n".join(lines)
+        self.assertIn("run: python3 .si4ai-github/tools/check_validator_pass.py", job)
+        env = {}
+        for line in lines:
+            if line.startswith("          "):
+                key, sep, value = line.strip().partition(":")
+                if sep and "github.token" in value:
+                    env[key] = value.strip()
         head = "a" * 40
         if event_name == "pull_request":
             event = {"pull_request": {"number": 5, "head": {"sha": head}}}
