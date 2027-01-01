@@ -1,6 +1,8 @@
 # Thin CI caller delegating common checks to si4ai/.github ci-core.yml.
 # Replace <PINNED_SHA>, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
-# Also copy workflow-templates/pr_text.yml for PR title/body hygiene.
+# Also copy workflow-templates/pr_text.yml for PR title/body hygiene and
+# workflow-templates/pytest-os.yml for daily macOS and linux ARM64 checks.
+# every repo needs all three workflows at the same pinned sha.
 # Drift is checked deterministically by: si4ai ci check-drift
 name: ci
 
@@ -13,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: "Test suite override (auto, all, or job name)"
+        description: "test suite override (auto, all, or job name)"
         type: string
         required: false
         default: auto
@@ -82,13 +84,13 @@ jobs:
           ref: <PINNED_SHA>
           path: .si4ai-github
           persist-credentials: false
-      - name: Judge caller gate
+      - name: judge caller gate
         env:
           NEEDS: ${{ toJSON(needs) }}
           PLAN: ${{ needs.core.outputs.plan }}
           CORE_OK: ${{ needs.core.outputs.core_ok }}
         run: python3 .si4ai-github/tools/gate_plan.py judge --caller
-      - name: Check PR text
+      - name: check PR text
         if: always() && !cancelled() && github.event_name == 'merge_group'
         env:
           GITHUB_TOKEN: ${{ github.token }}

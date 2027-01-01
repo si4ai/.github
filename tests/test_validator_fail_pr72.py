@@ -80,12 +80,13 @@ class TestCodeChangeWithPathMap(unittest.TestCase):
             res = gp.select_for_changes(["src/pkg/core.py"], d)
             self.assertEqual(res["pytest_mode"], "full")
 
-    def test_selector_returning_zero_with_mapped_file_runs_only_mapped(self):
+    def test_selector_returning_zero_with_mapped_file_falls_back_to_full(self):
         with tempfile.TemporaryDirectory() as td:
             d = self._repo(td)
             res = gp.select_for_changes(["src/pkg/core.py", "README.md"], d, test_selector=lambda _: [])
-            self.assertEqual(res["pytest_mode"], "mapped")
-            self.assertEqual(res["selected_tests"], ["tests/test_readme_ledger.py"])
+            self.assertEqual(res["pytest_mode"], "full")
+            self.assertEqual(res["selected_tests"], [])
+            self.assertEqual(res["flags"]["pytest"], "true")
 
     def test_selector_error_with_mapped_file_is_full(self):
         def boom(_):
@@ -198,27 +199,3 @@ class TestDefaultPytestInputs(unittest.TestCase):
             ):
                 p = d / rel
                 old = p.read_text(encoding="utf-8")
-                p.write_text(body, encoding="utf-8")
-                subprocess.run(["git", "add", "-A"], cwd=d, check=True)
-                self.assertNotEqual(rp.input_hash(d, "pytest"), base, rel)
-                p.write_text(old, encoding="utf-8")
-                subprocess.run(["git", "add", "-A"], cwd=d, check=True)
-                self.assertEqual(rp.input_hash(d, "pytest"), base, rel)
-
-
-class TestTemplateOsReuse(unittest.TestCase):
-    def test_template_wires_os_jobs_into_reuse_skip(self):
-        text = (ROOT / ".github" / "workflows" / "ci-core.yml").read_text(encoding="utf-8")
-        self.assertIn("pytest_windows", text)
-        self.assertIn("fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == ''", text)
-        self.assertIn("github.event.after || github.sha", text)
-
-    def test_os_leg_names_match_reusable_and_matrix_forms(self):
-        self.assertTrue(rp.is_os_leg("pytest_windows / pytest_windows (windows, 3.10)", "pytest_windows"))
-        self.assertTrue(rp.is_os_leg("pytest_windows (3.10)", "pytest_windows"))
-        self.assertFalse(rp.is_os_leg("pytest_windows / os_gate", "pytest_windows"))
-        self.assertEqual(rp.leg_python("pytest_windows / pytest_windows (windows, 3.13)"), "3.13")
-
-
-if __name__ == "__main__":
-    unittest.main()

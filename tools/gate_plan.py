@@ -217,7 +217,16 @@ def select_for_changes(
     ]
     workflow_touched = any(rp.match_glob(f, g) for f in files for g in WORKFLOW_GLOBS)
     workflow_only = bool(files) and all(any(rp.match_glob(f, g) for g in WORKFLOW_GLOBS) for f in files)
-    docs_only = bool(files) and not code_bucket_touched and not edited_test_files and not workflow_touched and not mapped_tests
+    import change_class as _cc  # noqa: E402 - sibling module
+
+    docs_only = (
+        bool(files)
+        and all(_cc.is_ordinary_doc(f) for f in files)
+        and not code_bucket_touched
+        and not edited_test_files
+        and not workflow_touched
+        and not mapped_tests
+    )
 
     pytest_mode = "none"
     selected_tests: list[str] = []
@@ -234,17 +243,14 @@ def select_for_changes(
                 selected_tests = []
             else:
                 if not picked:
-                    # The selector ran and named no test. That is an explicit
-                    # empty selection, not a reason to run the whole suite;
-                    # mapped tests for other changed files still run.
-                    if mapped_tests:
-                        pytest_mode = "mapped"
-                        selected_tests = sorted(mapped_tests)
-                    else:
-                        pytest_mode = "none"
-                        selected_tests = []
-                        flags[fallback_job] = "false"
-                    fallback_reason = "code bucket touched and the selector returned 0 tests; running no pytest"
+                    # Code bucket was touched, so an empty selector list is not
+                    # proof that nothing needs testing (e.g. new file or graph gap).
+                    # fall back to full pytest (python 3.10 on ordinary PRs, full
+                    # matrix when python_matrix_full=true).
+                    pytest_mode = "full"
+                    selected_tests = []
+                    flags[fallback_job] = "true"
+                    fallback_reason = "code bucket touched and the selector returned 0 tests; falling back to full pytest"
                 else:
                     pytest_mode = "selected"
                     selected_tests = sorted(set(picked) | mapped_tests)
@@ -366,11 +372,17 @@ def plan(
         import change_class as _cc  # noqa: E402 - sibling module
 
         matrix_jobs = list(_cc.DEFAULT_PYTHON_MATRIX_JOBS)
-    if "pytest" in jobs and matrix_jobs:
+    if matrix_jobs:
         import change_class as _cc  # noqa: E402 - sibling module
 
         if _cc.needs_full_python_matrix(flags, env):
-            jobs |= set(matrix_jobs)
+            if "pytest" in jobs:
+                jobs |= set(matrix_jobs)
+        else:
+            # policy #1: a repo gate.toml that lists pytest_py311/pytest_py313 as
+            # flagged jobs (turned on by a path rule such as ci/**) must not run
+            # them on an ordinary single-version PR.
+            jobs -= set(matrix_jobs)
     return sorted(jobs)
 
 
@@ -600,11 +612,16 @@ def main(argv: list[str]) -> int:
                 print("::error::" + p)
             print("ci_gate:", "RED" if probs else "GREEN")
             return 1 if probs else 0
-        effective_planned = (
-            [j for j in planned if j in needs]
-            if (core_only and planned is not None)
-            else planned
-        )
+        if core_only and planned is not None:
+            import change_class as cc  # noqa: E402 - sibling module
+
+            # Keep every planned CORE_JOBS entry so unimplemented core jobs
+            # (such as pytest_macos or pytest_linux_arm64) fail closed in judge()
+            # instead of vanishing silently; only non-core custom jobs are left
+            # to the caller's ci_gate.
+            effective_planned = [j for j in planned if j in cc.CORE_JOBS]
+        else:
+            effective_planned = planned
         reused, reuse_probs = verify_reuse(needs, effective_planned, dict(os.environ))
         probs = judge(needs, effective_planned, reused) + reuse_probs
         print("plan:", raw or "(none)")

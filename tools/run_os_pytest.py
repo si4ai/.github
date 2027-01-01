@@ -392,12 +392,17 @@ def load_leg_records(legs_dir: str | Path) -> dict[str, dict[str, str]]:
     return records
 
 
+def dl_failed_or_missing_on_success(dl: str, res: str) -> bool:
+    return bool(dl and dl not in ("success", "skipped"))
+
+
 def judge_os_legs(
     needs: dict[str, dict[str, object]],
     legs: dict[str, dict[str, str]],
     python_versions: list[str],
     *,
     defer_unavailable: bool = True,
+    download_outcome: str = "",
 ) -> tuple[list[str], list[str], list[tuple[str, str, str]]]:
     """Judge each matrix leg on its own record.
 
@@ -415,6 +420,12 @@ def judge_os_legs(
     preselected = parse_bool(os.environ.get("PRESELECTED"), default=False)
     if sel_res and sel_res != "success" and not (preselected and sel_res == "skipped"):
         errors.append(f"select job did not succeed: {sel_res}")
+
+    dl = (download_outcome or "").strip().lower()
+    if dl and dl not in ("success", "skipped"):
+        msg = f"download per-leg OS status did not succeed (outcome={dl}); refusing to trust missing leg records"
+        errors.append(msg)
+        rows.append(("download_legs", "failed", msg))
 
     for job in OS_JOB_NAMES:
         if job not in needs:
@@ -452,12 +463,15 @@ def judge_os_legs(
             continue
         if unstarted:
             names = ", ".join(unstarted)
-            if defer_unavailable:
+            if defer_unavailable and not dl_failed_or_missing_on_success(dl, res):
                 msg = f"{job}: leg(s) never started ({names}; result={res or 'unknown'}); deferred to off-peak OS schedule"
                 notices.append(msg)
                 rows.append((job, "deferred", f"never started: {names}"))
             else:
-                msg = f"{job}: leg(s) never started ({names}; result={res or 'unknown'}) and defer_unavailable=false"
+                why = f"download_outcome={dl}" if (dl and dl not in ("success", "skipped")) else (
+                    f"result={res} with missing leg records" if (defer_unavailable and res == "success") else "defer_unavailable=false"
+                )
+                msg = f"{job}: leg(s) missing records ({names}; {why})"
                 errors.append(msg)
                 rows.append((job, "failed", msg))
             continue
@@ -514,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
                 load_leg_records(legs_dir),
                 expected_python_versions(os.environ.get("PYTHON_VERSIONS")),
                 defer_unavailable=defer,
+                download_outcome=os.environ.get("DOWNLOAD_LEGS_OUTCOME", ""),
             )
         else:
             errors, notices, rows = judge_os_jobs(needs, defer_unavailable=defer)

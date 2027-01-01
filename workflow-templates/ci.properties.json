@@ -1,9 +1,9 @@
 {
   "name": "si4ai change-scoped CI",
-  "description": "Change-scoped CI with per-job input-hash reuse, split CodeQL, OS runner deferral to off-peak, manual suite dispatch, and ci_gate.",
+  "description": "change-scoped CI with per-job input-hash reuse, split CodeQL, OS runner deferral to off-peak, manual suite dispatch, and ci_gate.",
   "iconName": "python",
   "categories": [
-    "Python",
+    "python",
     "CI"
   ],
   "filePatterns": [

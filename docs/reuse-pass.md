@@ -4,7 +4,8 @@ A test job is skipped only when an identical run already passed. The rule
 lives here, once, for every si4ai repo: `tools/reuse_pass.py`, called through
 the composite actions `reuse-pass` (the lookup) and `reuse-key` (the record),
 and `tools/ci_gate_jobs.py` (how a gate reads a job's attempts). A repo keeps
-no copy.
+no copy. The shared `.github/workflows/ci-core.yml` calls `tools/reuse_pass.py`
+directly with v2 keys.
 
 ## The fingerprint
 
@@ -18,10 +19,10 @@ Pass `input-hash: "true"` (or `--input-hash`) to key reuse by
 
 | Part | Where it comes from |
 | --- | --- |
-| job | the job name, as its check run is named |
+| job | the planned job name, such as `pytest` or `codeql_python` |
 | input | sha256 over the names and bytes of tracked files matching the job's globs in `ci/test-select.toml` `[job_inputs]` (or built-in defaults) |
 | os | the runner OS and architecture |
-| py | the exact Python version the job runs |
+| py | the Python minor version the job runs (`3.10`, `3.11`, `3.13`), no patch version |
 | scope | `selected`, `full`, or `mapped` |
 
 Why per-job input hashing matters: editing a doc changes the whole git tree,
@@ -32,6 +33,10 @@ their earlier pass. The default `pytest` inputs include `tools/**`,
 again. Keying on `scope`
 ensures a `selected` pass on a feature PR never satisfies a `full` fold or
 matrix check, and a Python 3.12 pass never masks 3.13 or Windows.
+
+The lookup runs on Python 3.10 and computes the keys for 3.10, 3.11 and
+3.13 without starting the other interpreters. An empty or missing key
+never authorizes reuse.
 
 Built-in `[job_inputs]` defaults cover `pytest`, `pytest_windows`,
 `pytest_macos`, `pytest_linux_arm64`, `codeql_python`, `codeql_actions`,
@@ -81,25 +86,44 @@ for text, so a Windows checkout hashes the same as Linux.
 
 pack and CodeQL ignore the pytest scope label. A recorded full OS pass can
 satisfy a selected OS lookup; a selected OS pass does not satisfy a full lookup.
-Reusable-workflow check names such as `codeql_python / analyze (python)` and
-`pack / build_pack` match the caller job. pack is reused only when build_pack,
-check_pack and cli_smoke all passed for that fingerprint.
+The lookup matches the exact job name, a reusable-workflow job such as
+`core / codeql_python` or `core / pack`, and a legacy child such as
+`codeql_python / analyze (python)`. For `pack`, it prefers a direct `pack`
+or `core / pack` result. Only when there is none does it use the legacy
+`pack / build_pack` children; then pack is reused only when `build_pack`,
+`check_pack` and `cli_smoke` all passed for that fingerprint.
 
 Each OS matrix leg can look up its own earlier pass inside `pytest_os.yml`.
 One reuse-pass call can cover several Python versions with `job-python-versions`.
 
 ## Never skips
 
-A run never skips DURING `workflow_dispatch`, `schedule`,
-`pull_request_target`, a non-fold pull request onto `never-base` (default
-`main`), or a pull request from a fork. Manual and off-peak scheduled runs
+A run never skips DURING `workflow_dispatch`, `schedule` or
+`pull_request_target`, or during a pull request from a fork (or with an
+unknown head repo or base branch). Manual and off-peak scheduled runs
 always execute fresh and record their v2 fingerprint when they pass.
 
-A release fold PR into `main` (`release/* -> main`) may reuse an earlier v2
-pass only when `scope_mode == "full"` matches a passed `scope=full` run for
-the exact same `(job, input_hash, os, py_version)`. A restarted or re-queued
-`merge_group` and a `push` to `main` reuse matching passes automatically.
-The policy decides before any API call.
+**Policy #3.** A pull request from the same repository may reuse matching
+passes, including a direct pull request into `main`. `--never-base` is an
+optional base branch where non-fold pull requests never skip; its default
+is empty, and `ci-core.yml` passes an empty value. If a caller sets it to
+`main`, only a full-scope release fold (`release/* -> main`) may still
+reuse there.
+
+A release fold PR into `main` (`release/* -> main`) uses full scope, so
+only a passed `scope=full` run for the exact same
+`(job, input_hash, os, py_version)` satisfies it.
+
+**Policy #2.** `gate_plan.py scope` computes the scope the same way for a
+post-merge `push` and a `merge_group`. A push therefore reuses the green
+`merge_group` run when the tree and its keys are identical. A push to
+`main` keeps `scope=full`; it is not lowered to the scope of a selected
+or single-version pull request. If there is no matching full pass, for
+example on a repo without a merge queue whose pull request ran only
+selected tests, the push runs the full checks. Only exact matching keys
+and the newest conclusive run for that key decide reuse; a newer failure
+blocks reuse. A collection smoke run (`pytest_mode=smoke`) is labeled
+`scope=selected`. The policy decides before any API call.
 
 ## Errors are red
 
@@ -125,26 +149,29 @@ leaves the heavy jobs skipped and the required wrapper checks red.
         uses: si4ai/.github/.github/actions/reuse-pass@<full sha>
         with:
           jobs: pytest codeql_python codeql_actions pack
-          python-version: "3.12"
+          python-version: "3.10"
           input-hash: "true"
           scope-mode: ${{ needs.select.outputs.scope_mode }}
 ```
 
 The heavy job adds `needs: reuse` and
 `if: fromJSON(needs.reuse.outputs.passed).pytest == ''`, records its key
-after checkout and setup-python with `reuse-key` (`input-hash: "true"`),
-and `ci_gate` verifies every claimed reuse skip through the API.
+with `reuse-key` (`input-hash: "true"`), and the gate verifies every
+claimed reuse skip through the API. A recorded key counts only when the
+whole job succeeded. In `ci-core.yml`, each Windows leg records its key
+after its tests succeed.
 
 ## The shared gate proves a reused skip again
 
-A caller on the single-workflow gate (`tools/gate_plan.py`) needs no wrapper
-job. Its `ci_gate` job passes the reuse job's outputs to `judge`, which counts
+A caller on `ci-core.yml` needs no wrapper job. The core workflow's
+`core_gate` passes the reuse job's outputs to `gate_plan.py judge --core-only`;
+a legacy caller passes them to its own `ci_gate`. The judge counts
 a skipped planned job as passed only when it proves the skip again:
 
 - the reuse job succeeded and the event may skip at all (the same policy as
-  above, so pull requests onto main, forks, dispatches and `pull_request_target`
-  never count a skip, while `merge_group` and `push`/`tag` may reuse a matching
-  tree fingerprint);
+  above: same-repository pull requests, including direct ones into `main`,
+  `merge_group` and `push` may reuse a matching fingerprint; forks,
+  dispatches, schedules and `pull_request_target` never count a skip);
 - `passed` links the job to an earlier workflow job and `keys` gives its key;
 - a fresh lookup finds that same run as the newest conclusive result for the
   job, a success, with that key step.
@@ -184,8 +211,10 @@ judge makes no API call.
         run: python3 .si4ai-github/tools/gate_plan.py judge
 ```
 
-Plan `reuse` in `always` so the judge expects it to run. Only a job without a
-matrix can be reused this way (its needs key is its check run name).
+The example above is for a legacy caller that wires `reuse` in its own
+`ci.yml`. Plan `reuse` in `always` so the judge expects it to run. Each
+Windows matrix leg in `ci-core.yml` checks reuse separately with
+`reuse_pass.py --leg-reuse`.
 
 ## Gates read attempts
 

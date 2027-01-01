@@ -49,6 +49,9 @@ def _write_repo(tmp: Path, ci_text: str = THIN_CI, gate_toml: str = 'always = ["
     (tmp / "ci").mkdir(parents=True, exist_ok=True)
     (tmp / ".github" / "workflows" / "ci.yml").write_text(ci_text, encoding="utf-8")
     (tmp / "ci" / "gate.toml").write_text(gate_toml, encoding="utf-8")
+    for name in ("pr_text.yml", "pytest-os.yml"):
+        body = (ROOT / "workflow-templates" / name).read_text(encoding="utf-8")
+        (tmp / ".github" / "workflows" / name).write_text(body.replace("<PINNED_SHA>", SHA_A), encoding="utf-8")
     for name, body in (extra_workflows or {}).items():
         (tmp / ".github" / "workflows" / name).write_text(body, encoding="utf-8")
     return tmp
@@ -310,6 +313,8 @@ class TestCiCanary(unittest.TestCase):
                         {"id": 31, "path": ".github/workflows/pr_text.yml", "conclusion": "success"},
                         {"id": 32, "path": ".github/workflows/ci.yml", "conclusion": "success"},
                     ]}
+                if f"/actions/runs?head_sha={SHA_B}&event=merge_group" in path:
+                    return {"workflow_runs": [{"id": 39, "path": ".github/workflows/ci.yml"}]}
                 if f"/actions/runs?head_sha={SHA_B}&event=push" in path:
                     return {"workflow_runs": [{"id": 40, "path": ".github/workflows/ci.yml"}]}
                 if "/actions/runs/40/jobs" in path:

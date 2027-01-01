@@ -19,6 +19,8 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
 | `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
 | `docs/ci-setup.md` | How CI is wired: the path map and job-level skips, selected tests, Windows on merges into main, pins, rulesets and the merge queue, and the gate under trial. |
+| `docs/release-queue.md` | The per-release merge queue ruleset, its app token, how a repo adopts it, and the capped auto-re-arm after a merge-queue eviction. |
+| `docs/processes/` | team habits: the mill card lifecycle and the front-half intake process (`intake.md`). |
 
 `tools/check_pr_text.py` and `tools/check_validator_pass.py` live only
 here: the-mill calls these workflows and runs its tests against this
@@ -152,7 +154,10 @@ and merge_group triggers:
 ```
 
 For a caller based on `workflow-templates/ci.yml`, copy
-`workflow-templates/pr_text.yml` in the same change. That CI template runs
+`workflow-templates/pr_text.yml` and `workflow-templates/pytest-os.yml`
+in the same change, using the same pin. Every existing and future product
+repo needs all three workflows; the daily off-peak workflow runs macOS and
+Linux ARM64 outside `ci_gate`, and `tools/check_drift.py` enforces the full stack. That CI template runs
 `gate_plan.py plan --separate-pr-text` and passes `scan_pr_text: false` to
 hygiene; the separate workflow passes `hygiene_mode: strict` to pr_text,
 which reports one result using both rule sets. Its merge-queue
@@ -261,6 +266,7 @@ Each has its own page under `docs/`:
 - `docs/codeql.md`: CodeQL code scanning.
 - `docs/dependabot.md`: the Dependabot template and how a repo adopts it.
 - `docs/release-queue.md`: the per-release merge queue ruleset, its app token, and how a repo adopts it.
+- `docs/github-helpers.md`: compact GitHub helpers `si4ai ci wait`, `si4ai pr status`, and `si4ai ci bump-pin`.
 
 Test suites, readme ledger and claims, RCO pack checks and the-mill SQL
 tests stay in each repo.
@@ -277,9 +283,12 @@ si4ai ship --help                 # tools/release_ship.py
 si4ai validate preflight --help   # tools/validator_preflight.py
 si4ai validate post --help        # tools/validator_post.py
 si4ai ci triage --help            # tools/ci_triage.py
+si4ai ci wait --help              # tools/gh_helper.py
+si4ai pr status --help            # tools/gh_helper.py
+si4ai ci bump-pin --help          # tools/gh_helper.py
 ```
 
-v1 has three verbs, `ship`, `validate` and `ci` (`test` waits for v2).
+v1 has four verbs, `ship`, `validate`, `ci` and `pr` (`test` waits for v2).
 Each verb passes its arguments to the wrapped script unchanged.
 
 - Token: when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, `si4ai` mints

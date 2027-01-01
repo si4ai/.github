@@ -676,12 +676,13 @@ def newest_conclusive(runs: list[dict], job: str) -> dict | None:
 
 
 def job_name_matches(name: str, job: str) -> bool:
-    """The exact job name, or a reusable-workflow child: job / child."""
+    """The exact job name, a reusable-workflow job (caller / job), or legacy child (job / child)."""
     name = (name or "").strip()
     job = (job or "").strip()
     if not name or not job:
         return False
-    return name == job or name.startswith(job + " / ")
+    last = name.rsplit(" / ", 1)[-1].strip()
+    return name == job or last == job or name.startswith(job + " / ")
 
 
 def reusable_child(name: str, job: str) -> str:
@@ -756,6 +757,8 @@ def _is_conclusive(run: dict) -> bool:
 def verify(fetch: Callable[[str], object], repo: str, run: dict, key: str, workflow: str,
            seen: dict[str, dict]) -> str:
     """'' when the earlier job really is this repo's own passing run with this key, else why not."""
+    if not (key or "").strip():
+        return "empty fingerprint key"
     m = DETAILS.search(run.get("details_url") or "")
     if not m:
         return "check run has no workflow job link"
@@ -1111,24 +1114,34 @@ def find(
                 out[job] = run
             continue
         if job == "pack":
-            children = _pack_rows(pool)
-            if children is not None:
-                first = None
-                bad = ""
-                for child in PACK_CHILDREN:
-                    run, bad = fingerprint_decision(fetch, repo, children[child], job, keys[job], workflow, seen)
-                    if run is None:
-                        bad = "%s: %s" % (child, bad or "no earlier pass")
-                        first = None
-                        break
+            # Prefer direct / reusable core pack rows (pack or core / pack) over
+            # legacy pack / build_pack children.
+            direct_rows = [
+                r for r in pool
+                if job_name_matches(str(r.get("name") or ""), job)
+                and not reusable_child(str(r.get("name") or ""), job)
+            ]
+            if not direct_rows:
+                children = _pack_rows(pool)
+                if children is not None:
+                    first = None
+                    bad = ""
+                    for child in PACK_CHILDREN:
+                        run, bad = fingerprint_decision(fetch, repo, children[child], job, keys[job], workflow, seen)
+                        if run is None:
+                            bad = "%s: %s" % (child, bad or "no earlier pass")
+                            first = None
+                            break
+                        if first is None:
+                            first = run
                     if first is None:
-                        first = run
-                if first is None:
-                    why[job] = bad or "no earlier pass"
-                else:
-                    out[job] = first
-                continue
-        rows = [r for r in pool if job_name_matches(str(r.get("name") or ""), job)]
+                        why[job] = bad or "no earlier pass"
+                    else:
+                        out[job] = first
+                    continue
+            rows = direct_rows
+        else:
+            rows = [r for r in pool if job_name_matches(str(r.get("name") or ""), job)]
         run, bad = fingerprint_decision(fetch, repo, rows, job, keys[job], workflow, seen)
         if run is None:
             why[job] = bad
@@ -1148,25 +1161,20 @@ def find(
 
 
 
+def minor_python_version(spec: str) -> str:
+    """normalize a python version spec to major.minor (e.g. '3.10.14' -> '3.10')."""
+    parts = [p for p in (spec or "").strip().split(".") if p]
+    if len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        return ""
+    return f"{parts[0]}.{parts[1]}"
+
+
 def resolve_python_version(spec: str) -> str:
-    """Full Python version for a minor spec such as 3.10, from that interpreter."""
+    """minor python version for a spec such as 3.10 or 3.11.4, without spawning other interpreters."""
     spec = (spec or "").strip()
     if not spec:
-        return platform.python_version()
-    if spec.count(".") >= 2:
-        return spec
-    current = platform.python_version()
-    if current == spec or current.startswith(spec + "."):
-        return current
-    exe = "python" + spec
-    try:
-        out = subprocess.run([exe, "-c", "import platform; print(platform.python_version())"],
-                             check=False, capture_output=True, text=True)
-    except OSError:
-        return ""
-    if out.returncode != 0:
-        return ""
-    return out.stdout.strip()
+        return minor_python_version(platform.python_version())
+    return minor_python_version(spec)
 
 
 def job_python_map(env: dict[str, str]) -> dict[str, str]:
@@ -1262,7 +1270,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
                 args.key,
                 digest,
                 os_name=_os_from_env(env),
-                py_version=platform.python_version(),
+                py_version=minor_python_version(platform.python_version()),
                 scope_mode=scope_mode or "selected",
             )
             if args.seen and key.startswith(KEY_PREFIX_V2):
@@ -1295,7 +1303,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
     if use_v2:
         job_inputs = load_job_inputs(root)
         os_name = _os_from_env(env)
-        py_ver = platform.python_version()
+        py_ver = minor_python_version(platform.python_version())
         py_map = job_python_map(env)
         resolved: dict[str, str] = {}
         keys = {}

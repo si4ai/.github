@@ -10,6 +10,9 @@ with the shared ci-core.yml contract:
      blocking macOS job, or edited trigger when pr_text.yml is present).
   4. Every custom repo-specific job in ci.yml matches ci/gate.toml and is wired
      into ci_gate.needs.
+  5. A separate pr_text.yml calls the shared PR text workflow.
+  6. A separate daily off-peak pytest-os.yml (or migrated macos-check.yml) runs
+     both macOS and Linux ARM64 and supports manual workflow_dispatch.
 
 Standard library only. Defaults to compact Markdown; pass --json or --format json
 for machine-readable output.
@@ -182,6 +185,220 @@ def declared_gate_jobs(root: Path) -> tuple[set[str], list[str]]:
     return names, []
 
 
+DAILY_OS_WORKFLOWS = ("pytest-os.yml", "macos-check.yml")
+_MAP_KEY_RE = re.compile(
+    r"""^\s*(['"]?)([A-Za-z0-9_-]+)\1\s*:(?:[ \t]+(.*)|[ \t]*)$"""
+)
+_CRON_RE = re.compile(r"^\s*(?:-\s*)?cron:\s*(.*?)\s*$")
+
+
+def _mapping(lines: list[str]) -> dict[str, tuple[str, list[str]]]:
+    """Read one indentation level of a block mapping, including same-indent lists."""
+    clean = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    result: dict[str, tuple[str, list[str]]] = {}
+    if not clean:
+        return result
+
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    base = indent(clean[0])
+    current = ""
+    for line in clean:
+        if indent(line) == base and not line.lstrip().startswith("-"):
+            m = _MAP_KEY_RE.match(line)
+            if m:
+                current = m.group(2)
+                result[current] = (_strip_comment(m.group(3) or ""), [])
+            else:
+                current = ""
+        elif current:
+            result[current][1].append(line)
+    return result
+
+
+def _shared_job(uses: str, workflow: str) -> bool:
+    return bool(
+        re.fullmatch(
+            r"si4ai/\.github/\.github/workflows/" + re.escape(workflow) + r"(?:@\S+)?",
+            uses,
+        )
+    )
+
+
+def _triggers(top: dict[str, tuple[str, list[str]]]) -> dict[str, tuple[str, list[str]]]:
+    value, children = top.get("on", ("", []))
+    if value:
+        return {name: ("", []) for name in _parse_inline_list(value)}
+    return _mapping(children)
+
+
+def _daily_problems(filename: str, text: str) -> list[str]:
+    problems: list[str] = []
+    top = _mapping(text.splitlines())
+    triggers = _triggers(top)
+    if set(triggers) != {"schedule", "workflow_dispatch"}:
+        problems.append(
+            f"{filename} must trigger only on schedule and workflow_dispatch, outside the blocking pipeline"
+        )
+
+    schedule_value, schedule_lines = triggers.get("schedule", ("", []))
+    crons = [
+        _strip_comment(m.group(1))
+        for line in schedule_lines
+        if (m := _CRON_RE.match(line))
+    ]
+    valid_crons = bool(crons) and not schedule_value
+    for cron in crons:
+        fields = cron.split()
+        if not (
+            len(fields) == 5
+            and fields[0].isascii() and fields[0].isdigit()
+            and fields[1].isascii() and fields[1].isdigit()
+            and 0 <= int(fields[0]) <= 59
+            and 8 <= int(fields[1]) <= 12
+            and fields[2:] == ["*", "*", "*"]
+        ):
+            valid_crons = False
+    if any(re.match(r"^\s*(?:-\s*)?timezone\s*:", line) for line in schedule_lines):
+        valid_crons = False
+    if not valid_crons:
+        problems.append(
+            f"{filename} must run daily off-peak between 08:00 and 12:59 UTC "
+            '(for example cron: "0 10 * * *")'
+        )
+
+    jobs = _mapping(top.get("jobs", ("", []))[1])
+    callers = []
+    for name, (_, lines) in jobs.items():
+        props = _mapping(lines)
+        if _shared_job(props.get("uses", ("", []))[0], "pytest_os.yml"):
+            callers.append((name, props))
+    if not callers:
+        problems.append(
+            f"{filename} does not call si4ai/.github/.github/workflows/pytest_os.yml@<40-char-sha>"
+        )
+        return problems
+
+    dispatch = _mapping(triggers.get("workflow_dispatch", ("", []))[1])
+    dispatch_inputs = _mapping(dispatch.get("inputs", ("", []))[1])
+    for name, props in callers:
+        uses = props["uses"][0]
+        if not re.search(r"@[0-9a-f]{40}$", uses):
+            problems.append(f"{filename} job {name!r} calls pytest_os.yml without a full 40-char SHA")
+        if "if" in props or "needs" in props:
+            problems.append(
+                f"{filename} job {name!r} is conditional; remove if/needs so macOS and Linux ARM64 run directly"
+            )
+        args = {
+            key: " ".join(value.split())
+            for key, (value, _) in _mapping(props.get("with", ("", []))[1]).items()
+        }
+        for target in ("macos", "linux_arm64"):
+            value = args.get(f"run_{target}", "true")
+            standard = (
+                "${{ github.event_name == 'schedule' || inputs.os == 'all' || "
+                f"inputs.os == '{target}' }}}}"
+            )
+            if value not in ("true", standard):
+                problems.append(
+                    f"{filename} job {name!r} must run {target} on the daily schedule and on default manual dispatch; "
+                    "copy workflow-templates/pytest-os.yml"
+                )
+        if args.get("preselected", "false") != "false":
+            problems.append(
+                f"{filename} job {name!r} must not use preselected tests; daily checks select tests at HEAD"
+            )
+        if args.get("force_full", "false") not in (
+            "true",
+            "${{ github.event_name == 'schedule' || inputs.scope == 'full' }}",
+        ):
+            problems.append(f"{filename} job {name!r} must use full test selection on the daily schedule")
+        if "os" in dispatch_inputs:
+            default = _mapping(dispatch_inputs["os"][1]).get("default", ("", []))[0]
+            if default != "all":
+                problems.append(f"{filename} manual os input must default to all")
+    return problems
+
+
+def _shared_stack_problems(root: Path, ci_jobs: dict[str, dict[str, Any]]) -> list[str]:
+    """Require the decoupled PR text workflow and the daily non-blocking OS check."""
+    findings: list[str] = []
+    wf = root / ".github" / "workflows"
+
+    for name, info in ci_jobs.items():
+        uses = info.get("uses", "")
+        if _shared_job(uses, "pytest_os.yml"):
+            findings.append(
+                f"ci.yml job {name!r} calls pytest_os.yml; move macOS and Linux ARM64 checks "
+                "to a separate off-peak workflow outside ci_gate"
+            )
+        if _shared_job(uses, "pr_text.yml"):
+            findings.append(
+                f"ci.yml job {name!r} calls pr_text.yml; use the separate .github/workflows/pr_text.yml"
+            )
+
+    pr_message = (
+        ".github/workflows/pr_text.yml must be a separate caller of "
+        "si4ai/.github/.github/workflows/pr_text.yml@<40-char-sha>; copy workflow-templates/pr_text.yml"
+    )
+    pr_path = wf / "pr_text.yml"
+    if not pr_path.is_file():
+        findings.append(pr_message)
+    else:
+        top = _mapping(pr_path.read_text(encoding="utf-8", errors="replace").splitlines())
+        jobs = _mapping(top.get("jobs", ("", []))[1])
+        found = False
+        for _, (_, lines) in jobs.items():
+            props = _mapping(lines)
+            uses = props.get("uses", ("", []))[0]
+            if re.fullmatch(r"si4ai/\.github/\.github/workflows/pr_text\.yml@[0-9a-f]{40}", uses):
+                if "if" not in props and "needs" not in props:
+                    found = True
+        if not found:
+            findings.append(pr_message)
+
+        triggers = _triggers(top)
+        pr_value, pr_lines = triggers.get("pull_request", ("", []))
+        types_value, types_lines = _mapping(pr_lines).get("types", ("", []))
+        if types_value:
+            pr_types = _parse_inline_list(types_value)
+        else:
+            pr_types = [
+                _strip_comment(m.group(1))
+                for line in types_lines
+                if (m := LIST_ITEM_RE.match(line))
+            ]
+        required = {"opened", "synchronize", "reopened", "edited"}
+        if (
+            "pull_request" not in triggers or pr_value
+            or not required.issubset(pr_types)
+            or "merge_group" not in triggers
+        ):
+            findings.append(
+                "pr_text.yml must listen for pull_request opened, synchronize, reopened and edited, "
+                "and for merge_group"
+            )
+
+    daily_details: list[str] = []
+    valid_daily = False
+    for filename in DAILY_OS_WORKFLOWS:
+        path = wf / filename
+        if not path.is_file():
+            continue
+        problems = _daily_problems(filename, path.read_text(encoding="utf-8", errors="replace"))
+        if not problems:
+            valid_daily = True
+        daily_details.extend(problems)
+    if not valid_daily:
+        findings.append(
+            "missing daily off-peak non-blocking macOS and Linux ARM64 check; "
+            "copy workflow-templates/pytest-os.yml to .github/workflows/pytest-os.yml"
+        )
+        findings.extend(daily_details)
+    return findings
+
+
 def check(root: Path) -> dict[str, Any]:
     """Run all deterministic CI drift checks on root and return a structured report."""
     findings: list[str] = []
@@ -242,6 +459,14 @@ def check(root: Path) -> dict[str, Any]:
                 f"ci.yml defines banned duplicate job {name!r} (covered by shared pack in ci-core.yml)"
             )
             continue
+        if (
+            "arm64" in name.lower() or "aarch64" in name.lower()
+            or "arm64" in runs_on or "aarch64" in runs_on or runs_on.endswith("-arm")
+        ):
+            findings.append(
+                f"ci.yml defines blocking Linux ARM64 job {name!r}; move ARM64 checks to off-peak workflow outside ci_gate"
+            )
+            continue
         if "macos" in name.lower() or runs_on.startswith("macos"):
             findings.append(
                 f"ci.yml defines blocking macOS job {name!r}; move macOS checks to off-peak workflow outside ci_gate"
@@ -271,6 +496,10 @@ def check(root: Path) -> dict[str, Any]:
     gate_jobs, gate_probs = declared_gate_jobs(root)
     findings.extend(gate_probs)
     if not gate_probs:
+        for unimpl in sorted((gate_jobs & cc.CORE_JOBS) - cc.CORE_IMPLEMENTED_JOBS):
+            findings.append(
+                f"core job {unimpl!r} is declared in ci/gate.toml but not implemented by ci-core.yml"
+            )
         custom_in_toml = gate_jobs - GATE_TOML_IGNORED
         for extra in sorted(custom_in_ci - custom_in_toml):
             findings.append(
@@ -284,6 +513,9 @@ def check(root: Path) -> dict[str, Any]:
                 findings.append(
                     f"custom job {missing!r} from ci/gate.toml is not in ci_gate.needs"
                 )
+
+    # 8. Every product repo inherits the full shared stack.
+    findings.extend(_shared_stack_problems(root, jobs))
 
     return {
         "ok": not findings,
