@@ -152,7 +152,10 @@ and merge_group triggers:
 ```
 
 For a caller based on `workflow-templates/ci.yml`, copy
-`workflow-templates/pr_text.yml` in the same change. That CI template runs
+`workflow-templates/pr_text.yml` and `workflow-templates/pytest-os.yml`
+in the same change, using the same pin. Every existing and future product
+repo needs all three workflows; the daily off-peak workflow runs macOS and
+Linux ARM64 outside `ci_gate`, and `tools/check_drift.py` enforces the full stack. That CI template runs
 `gate_plan.py plan --separate-pr-text` and passes `scan_pr_text: false` to
 hygiene; the separate workflow passes `hygiene_mode: strict` to pr_text,
 which reports one result using both rule sets. Its merge-queue
