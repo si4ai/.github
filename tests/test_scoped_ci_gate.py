@@ -223,6 +223,16 @@ class TestOsPytestDeferralAndWorkflows(unittest.TestCase):
         self.assertEqual(len(errs_fail), 1)
         self.assertIn("runner started and pytest failed", errs_fail[0])
 
+    def test_ci_template_forwards_private_names_secret(self):
+        ci_tmpl = (ROOT / "workflow-templates" / "ci.yml").read_text(encoding="utf-8")
+        core = ci_tmpl.split("\n  core:\n", 1)[1]
+        core = core.split("\n  # Optional repo-specific jobs", 1)[0].split("\n  ci_gate:\n", 1)[0]
+        expected = "\n    secrets:\n      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}\n"
+        self.assertIn(expected, core)
+        self.assertNotIn("secrets: inherit", core)
+        ci_core = (ROOT / ".github" / "workflows" / "ci-core.yml").read_text(encoding="utf-8")
+        self.assertIn("\n    secrets:\n      PRIVATE_NAMES:", ci_core)
+
     def test_codeql_and_ci_template_wiring(self):
         cq = (ROOT / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
         self.assertIn("run_python:", cq)
