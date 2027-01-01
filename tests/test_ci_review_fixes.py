@@ -54,6 +54,9 @@ jobs:
         encoding="utf-8",
     )
     (root / "ci").mkdir(exist_ok=True)
+    for name in ("pr_text.yml", "pytest-os.yml"):
+        body = (ROOT / "workflow-templates" / name).read_text(encoding="utf-8")
+        (wf / name).write_text(body.replace("<PINNED_SHA>", SHA_A), encoding="utf-8")
     (root / "ci" / "gate.toml").write_text(gate_toml, encoding="utf-8")
     return root
 

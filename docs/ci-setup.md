@@ -376,9 +376,21 @@ check reports `N/A (no merge queue)`.
 from a separate scheduled or manual workflow
 (`workflow-templates/pytest-os.yml`).
 
-- macOS pytest runs once a day off-peak in a separate `macos-check.yml`,
-  and on manual dispatch. It is outside `ci_gate` and never blocks a
-  merge, fold or release.
+- Every current and future product repo must copy three templates at the
+  same pin: `workflow-templates/ci.yml`, `workflow-templates/pr_text.yml`
+  and `workflow-templates/pytest-os.yml` into `.github/workflows/`.
+  `tools/check_drift.py` fails when any part of this stack is missing or
+  misconfigured.
+- The separate `.github/workflows/pytest-os.yml` sets
+  `daily_os_check: true`. Each daily off-peak schedule then runs both
+  macOS and Linux ARM64, as well as Windows unless the caller disables it.
+  Manual dispatch runs all three by default or a selected target. It is
+  outside `ci_gate` and never blocks a merge, fold or release.
+  When migrating an existing repo, replace its legacy `macos-check.yml`
+  with this template and remove the old file to avoid duplicate runs.
+  `check_drift.py` also accepts the same unified caller saved under the
+  existing `macos-check.yml` filename, provided it runs both macOS and
+  Linux ARM64 without a legacy pre-check.
 - In `pytest_os.yml`, if a runner cannot be acquired before the job starts
   and `defer_unavailable: true` is set, `os_gate` logs a notice and
   defers that OS check to the off-peak schedule. A real test failure fails

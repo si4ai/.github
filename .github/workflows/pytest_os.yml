@@ -8,6 +8,7 @@
 #   pytest_windows      windows-latest matrix (optional PYTHONUTF8=0 for cp1252)
 #   pytest_macos        macos-latest matrix
 #   pytest_linux_arm64  ubuntu-24.04-arm matrix
+#                       (daily_os_check schedules both macOS and Linux ARM64)
 #   os_gate             judges all three OS runners: real test failures on a
 #                       started runner ALWAYS fail red; if a runner cannot be
 #                       acquired before start and defer_unavailable is true,
@@ -66,6 +67,11 @@ on:
         type: boolean
         required: false
         default: true
+      daily_os_check:
+        description: "daily OS check: every scheduled run includes both macOS and Linux ARM64; manual runs honor run_macos and run_linux_arm64"
+        type: boolean
+        required: false
+        default: false
       windows_utf8_zero:
         description: "Set PYTHONUTF8=0 on Windows pytest runs to surface cp1252 issues"
         type: boolean
@@ -197,8 +203,8 @@ jobs:
           USE_RCO_OS: ${{ inputs.use_rco_os }}
           FORCE_FULL: ${{ inputs.force_full }}
           RUN_WINDOWS: ${{ inputs.run_windows }}
-          RUN_MACOS: ${{ inputs.run_macos }}
-          RUN_LINUX_ARM64: ${{ inputs.run_linux_arm64 }}
+          RUN_MACOS: ${{ inputs.run_macos || (inputs.daily_os_check && github.event_name == 'schedule') }}
+          RUN_LINUX_ARM64: ${{ inputs.run_linux_arm64 || (inputs.daily_os_check && github.event_name == 'schedule') }}
           RCO_PYTHON: ${{ runner.temp }}/rco-venv/bin/python
         run: python "$RUNNER_TEMP/run_os_pytest.py" --select
 
@@ -206,8 +212,8 @@ jobs:
     needs: select
     if: >-
       always() && !cancelled() && inputs.run_windows &&
-      (inputs.preselected && (inputs.pre_run_windows == '' || inputs.pre_run_windows == 'true')) ||
-      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_windows == 'true'))
+      ((inputs.preselected && (inputs.pre_run_windows == '' || inputs.pre_run_windows == 'true')) ||
+      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_windows == 'true')))
     runs-on: windows-latest
     timeout-minutes: 25
     continue-on-error: ${{ inputs.defer_unavailable }}
@@ -353,9 +359,9 @@ jobs:
   pytest_macos:
     needs: select
     if: >-
-      always() && !cancelled() && inputs.run_macos &&
-      (inputs.preselected && (inputs.pre_run_macos == '' || inputs.pre_run_macos == 'true')) ||
-      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_macos == 'true'))
+      always() && !cancelled() && (inputs.run_macos || (inputs.daily_os_check && github.event_name == 'schedule')) &&
+      ((inputs.preselected && (inputs.pre_run_macos == '' || inputs.pre_run_macos == 'true')) ||
+      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_macos == 'true')))
     runs-on: macos-latest
     timeout-minutes: 25
     continue-on-error: ${{ inputs.defer_unavailable }}
@@ -501,9 +507,9 @@ jobs:
   pytest_linux_arm64:
     needs: select
     if: >-
-      always() && !cancelled() && inputs.run_linux_arm64 &&
-      (inputs.preselected && (inputs.pre_run_linux_arm64 == '' || inputs.pre_run_linux_arm64 == 'true')) ||
-      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_linux_arm64 == 'true'))
+      always() && !cancelled() && (inputs.run_linux_arm64 || (inputs.daily_os_check && github.event_name == 'schedule')) &&
+      ((inputs.preselected && (inputs.pre_run_linux_arm64 == '' || inputs.pre_run_linux_arm64 == 'true')) ||
+      (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_linux_arm64 == 'true')))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     continue-on-error: ${{ inputs.defer_unavailable }}
