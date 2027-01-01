@@ -206,6 +206,12 @@ def cmd_preflight(
             raise wc.WorkflowError(
                 "CI workflow drift detected during preflight: " + "; ".join(ci_drift["findings"])
             )
+    import changelog_generate  # noqa: E402 - sibling module
+
+    changelog_info = changelog_generate.inspect_changelog(
+        repo_dir / "CHANGELOG.md",
+        args.version,
+    )
     return {
         "subcommand": "preflight",
         "repo": args.repo,
@@ -219,6 +225,7 @@ def cmd_preflight(
         "ruleset_id": ruleset.get("id") if ruleset else None,
         "version": ver,
         "ci_drift": ci_drift,
+        "changelog": changelog_info,
     }
 
 
@@ -247,6 +254,23 @@ def cmd_bump_pr(
         runner=runner,
     )
     ver = bump_info["version_check"]
+    import changelog_generate  # noqa: E402 - sibling module
+
+    changelog_info = changelog_generate.inspect_changelog(
+        repo_dir / "CHANGELOG.md",
+        args.version,
+    )
+    if getattr(args, "require_changelog", False) and not (
+        changelog_info["exists"]
+        and changelog_info["has_version"]
+        and changelog_info["has_security_provenance"]
+    ):
+        raise wc.WorkflowError(
+            f"bump branch {bump_branch} CHANGELOG.md is missing a stamped ## {changelog_info['version']} "
+            f"entry with a ### security & provenance block; run: "
+            f"si4ai changelog --repo <checkout> --version {changelog_info['version']} --write",
+            exit_code=2,
+        )
 
     extra_checks: list[dict[str, Any]] = []
     for label, cmd_str in (
@@ -322,6 +346,7 @@ def cmd_bump_pr(
         "bump_sha": bump_info["bump_sha"],
         "bump_files": bump_info["files"],
         "version_check": ver,
+        "changelog": changelog_info,
         "checks": extra_checks,
         "pr_url": pr_url,
         "logs_dir": str(logs_dir),
@@ -1012,12 +1037,22 @@ def _format_compact(result: dict[str, Any]) -> str:
         else:
             findings = drift.get("findings") or []
             drift_s = f"RED({len(findings)}: {'; '.join(findings[:2])})"
+        ch = result.get("changelog") or {}
+        ch_suffix = ""
+        if ch:
+            if ch.get("has_version") and ch.get("has_security_provenance"):
+                ch_s = "ok"
+            elif ch.get("exists"):
+                ch_s = "unstamped"
+            else:
+                ch_s = "missing"
+            ch_suffix = f" changelog={ch_s}"
         return (
             f"[{tag}] preflight: {result['repo']} branch={result['release_branch']} "
             f"sha={result['head_sha'][:12]} clean={result['clean']} "
             f"doc={doc['path'] or 'none'}({doc['sha256']}) "
             f"ruleset={result['ruleset_present']} version_ok={result['version']['consistent']} "
-            f"drift={drift_s}"
+            f"drift={drift_s}{ch_suffix}"
         )
     if sub == "bump-pr":
         return (
@@ -1105,6 +1140,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_bump.add_argument("--body", help="Override bump PR body")
     p_bump.add_argument("--auto-merge", action="store_true", default=True, help="Arm auto-merge")
     p_bump.add_argument("--no-auto-merge", dest="auto_merge", action="store_false")
+    p_bump.add_argument(
+        "--require-changelog",
+        action="store_true",
+        help="Fail closed if CHANGELOG.md lacks a stamped ## <version> entry with ### security & provenance",
+    )
 
     p_fold = sub.add_parser("fold-pr", help="Open fold PR from release branch into main")
     _add_shared_args(p_fold)
