@@ -248,7 +248,8 @@ class TestTelemetry(unittest.TestCase):
                 self.assertEqual(actual, baseline)
         proc = self.run_cli("--help")
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout.decode("utf-8"), baseline[0][1])
+        expected = baseline[0][1].replace("\n", os.linesep)
+        self.assertEqual(proc.stdout.decode("utf-8"), expected)
         self.assertEqual(proc.stderr, b"")
 
     def test_write_and_encoding_errors_fail_open(self) -> None:
@@ -309,6 +310,25 @@ class TestTelemetry(unittest.TestCase):
             self.assertEqual(self.events()[-1]["exit_code"], expected)
         self.assertEqual(len(self.events()), 3)
 
+    def test_default_windows_stdout_counts_crlf(self) -> None:
+        buffer = io.BytesIO()
+        # use explicit CRLF to emulate the default Windows stdout stream.
+        stream = io.TextIOWrapper(buffer, encoding="utf-8", newline="\r\n")
+
+        def write(argv=None):
+            sys.stdout.write("first\nsecond")
+            sys.stdout.write("\n")
+            return 0
+
+        os.environ["AED_TELEMETRY_PATH"] = str(self.log)
+        with contextlib.redirect_stdout(stream), \
+                mock.patch.object(sys, "__stdout__", stream), \
+                mock.patch.object(telemetry, "os", _OS(name="nt")):
+            self.assertEqual(telemetry.recorded("0.1.0")(write)(["ship"]), 0)
+        stream.flush()
+        data = buffer.getvalue()
+        self.assertEqual(data, b"first\r\nsecond\r\n")
+        self.assertEqual(self.events()[0]["shown_bytes"], len(data))
 
 if __name__ == "__main__":
     unittest.main()
