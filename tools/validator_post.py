@@ -52,7 +52,8 @@ def verify_head_unchanged(
         head = str(data["head"]["sha"])
         if head.lower() != sha.lower():
             raise wc.WorkflowError(
-                f"PR #{pr} head moved: expected {sha}, remote is {head}"
+                f"PR #{pr} head moved: expected {sha}, remote is {head}\n"
+                + wc.next_pr(repo, pr, "pr status")
             )
         return f"pr-{pr}"
     if branch is not None:
@@ -355,7 +356,7 @@ def run_post(
     }
 
 
-def format_compact(result: dict[str, Any]) -> str:
+def format_compact(result: dict[str, Any], pr: int | None = None) -> str:
     tag = "dry-run" if result["dry_run"] else "ok"
     lines = [
         f"[{tag}] status: {result['repo']} {result['ref']} sha={result['sha'][:12]} "
@@ -371,6 +372,8 @@ def format_compact(result: dict[str, Any]) -> str:
     if result["mail_command"]:
         cmd_preview = " ".join(result["mail_command"])
         lines.append(f"[{tag}] mail: line1=({result['mail_first_line']}) cmd=({cmd_preview})")
+    if pr is not None and not result["dry_run"]:
+        lines.append(wc.next_pr(result["repo"], pr, "pr status"))
     return "\n".join(lines)
 
 
@@ -450,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print(format_compact(result))
+        print(format_compact(result, pr=args.pr))
     return 0
 
 
