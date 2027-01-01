@@ -184,8 +184,9 @@ class TestCiCoreWiringAndJudge(unittest.TestCase):
         rco_pos = text.index("repo-context-optimizer==")
         sel_pos = text.index("gate_plan.py select")
         self.assertLess(rco_pos, sel_pos, "rco must be installed before gate_plan.py select")
-        # Python 3.10 is the default PR version in pytest
-        self.assertIn('python-version: "3.10"', text)
+        # Python 3.10 is the default PR version in pytest (configurable via inputs.python_version)
+        self.assertIn('default: "3.10"', text)
+        self.assertIn("python-version: $" + "{{ inputs.python_version }}", text)
         self.assertIn('python-version: "3.11"', text)
         self.assertIn('python-version: "3.13"', text)
         # heavy jobs depend on [select, reuse, hygiene, hidden_code]

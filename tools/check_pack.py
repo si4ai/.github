@@ -532,6 +532,29 @@ def ordinary_words(root: Path | None = None, *, staged: bool = False) -> set[str
     return words
 
 
+def repo_allow_words(root: Path | None = None) -> frozenset[str]:
+    """mid-line allow words from the repo's ci/hygiene.toml (words_file + words).
+
+    Uses the same config loader as check_hygiene and check_pr_text so pack and
+    commit scans respect repo-declared neutral words. Missing or unreadable
+    config adds nothing (strict, fail-closed).
+    """
+    if root is None:
+        return frozenset()
+    try:
+        import check_hygiene as _ch  # noqa: PLC0415
+
+        cfg = _ch.load_hygiene_config(root)
+        words_path = Path(cfg.words_file)
+        if not words_path.is_absolute():
+            words_path = root / words_path
+        allow = set(_ch.load_word_file(words_path))
+        allow.update(w.casefold() for w in cfg.extra_words if w)
+        return frozenset(allow)
+    except (OSError, ValueError, ImportError):
+        return frozenset()
+
+
 def text_has_personal_name_token(
     text: str,
     vocab: set[str] | frozenset[str] = frozenset(),
@@ -1273,6 +1296,7 @@ def _message_fails(
     vocab: set[str],
     *,
     where: str,
+    allow: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
     """Message rules shared by --head-message and --commits (hash only, never the text)."""
     bot = is_dependabot_commit(author, body)
@@ -1288,7 +1312,7 @@ def _message_fails(
         fails.append(f"email outside placeholder domains in {where}")
     for cred_kind in credential_kinds(body):
         fails.append(f"credential shape ({cred_kind}) in {where}")
-    if not bot and text_has_personal_name_token(name_scan_text(author, body), vocab, title=True):
+    if not bot and text_has_personal_name_token(name_scan_text(author, body), vocab, allow=allow, title=True):
         fails.append(f"personal name token in {where}")
     return fails
 
@@ -1379,6 +1403,7 @@ def scan_commit_range(
     if not rev_list:
         return []
     vocab = ordinary_words(root)
+    allow = repo_allow_words(root)
     fails: list[str] = []
     for rev in rev_list:
         try:
@@ -1397,7 +1422,7 @@ def scan_commit_range(
             continue
         an, ae, cn, ce = parts
         where = f"git commit {rev[:12]}"
-        fails.extend(_message_fails(rev, ae, body, pats, vocab, where=where))
+        fails.extend(_message_fails(rev, ae, body, pats, vocab, where=where, allow=allow))
         fails.extend(_identity_fails(rev, an, ae, cn, ce, private=private))
         fails.extend(_diff_fails(rev, _diff_added_text(root, rev), pats))
     return fails
@@ -1474,6 +1499,7 @@ def scan_git_messages(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
     cut_present = name_token_cut_present(root)
     name_revs = _name_token_scan_revs(root, cut_present)
     vocab = ordinary_words(root)
+    allow = repo_allow_words(root)
     fails: list[str] = []
     # A shallow clone (the CI default depth) lacks the cut, and the rule
     # used to pass silently there. Fail closed so CI checks what a full clone does.
@@ -1507,7 +1533,7 @@ def scan_git_messages(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
             rev in name_revs
             and rev not in NAME_TOKEN_REVIEWED
             and not bot
-            and text_has_personal_name_token(name_scan_text(author, body), vocab, title=True)
+            and text_has_personal_name_token(name_scan_text(author, body), vocab, allow=allow, title=True)
         ):
             fails.append(f"personal name token in git commit {rev[:12]}")
     return fails
@@ -1547,7 +1573,7 @@ def scan_head_message(pats: tuple[re.Pattern[str], ...] = ()) -> list[str]:
         fails.append(f"email outside placeholder domains in {where}")
     for cred_kind in credential_kinds(body):
         fails.append(f"credential shape ({cred_kind}) in {where}")
-    if not bot and text_has_personal_name_token(name_scan_text(author, body), ordinary_words(root), title=True):
+    if not bot and text_has_personal_name_token(name_scan_text(author, body), ordinary_words(root), allow=repo_allow_words(root), title=True):
         fails.append(f"personal name token in {where}")
     return fails
 
@@ -1588,7 +1614,8 @@ def pr_message_main() -> int:
         print(f"FAIL: cannot read the pull_request event ({type(exc).__name__}; failing closed)")
         return 1
     pats = _home_user_regexes(tuple(sorted(set(local_home_user_names()) | set(names), key=str.casefold)))
-    fails = _message_fails("pr", author, message, pats, ordinary_words(mill_root()), where="the PR squash message")
+    root = mill_root()
+    fails = _message_fails("pr", author, message, pats, ordinary_words(root), where="the PR squash message", allow=repo_allow_words(root))
     if fails:
         print(f"FAIL: {len(fails)} issue(s) in the PR squash message (title and body)")
         for f in fails:

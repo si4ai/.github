@@ -86,6 +86,7 @@ def parse_ci_workflow(text: str) -> dict[str, Any]:
     in_pr_types = False
     current_job = ""
     in_needs = False
+    in_with = False
 
     for line in lines:
         stripped = line.strip()
@@ -99,6 +100,7 @@ def parse_ci_workflow(text: str) -> dict[str, Any]:
             in_pr_types = False
             current_job = ""
             in_needs = False
+            in_with = False
             continue
 
         if section == "on":
@@ -132,8 +134,9 @@ def parse_ci_workflow(text: str) -> dict[str, Any]:
             m_job = JOB_KEY_RE.match(line)
             if m_job:
                 current_job = m_job.group(1)
-                jobs[current_job] = {"uses": "", "runs_on": "", "needs": []}
+                jobs[current_job] = {"uses": "", "runs_on": "", "needs": [], "with": {}}
                 in_needs = False
+                in_with = False
                 continue
             if not current_job:
                 continue
@@ -141,6 +144,7 @@ def parse_ci_workflow(text: str) -> dict[str, Any]:
             if m_prop:
                 key, val = m_prop.group(1), (m_prop.group(2) or "").strip()
                 in_needs = False
+                in_with = False
                 if key == "uses":
                     jobs[current_job]["uses"] = _strip_comment(val)
                 elif key == "runs-on":
@@ -150,13 +154,20 @@ def parse_ci_workflow(text: str) -> dict[str, Any]:
                         jobs[current_job]["needs"].extend(_parse_inline_list(val))
                     else:
                         in_needs = True
+                elif key == "with":
+                    in_with = True
                 continue
             if in_needs and line.startswith("      -"):
                 m_item = LIST_ITEM_RE.match(line)
                 if m_item:
                     jobs[current_job]["needs"].append(_strip_comment(m_item.group(1)))
+            elif in_with and line.startswith("      "):
+                m_kv = re.match(r"^      ([A-Za-z0-9_-]+):(?:s*(.*))?$", line)
+                if m_kv:
+                    jobs[current_job]["with"][m_kv.group(1)] = _strip_comment(m_kv.group(2) or "")
             elif not line.startswith("      "):
                 in_needs = False
+                in_with = False
 
     return {"jobs": jobs, "pr_types": pr_types}
 
@@ -478,6 +489,18 @@ def check(root: Path) -> dict[str, Any]:
             )
             continue
         custom_in_ci.add(name)
+
+    # 5b. Opting out of shared Linux pytest requires at least one custom test job.
+    if core_job:
+        core_with = jobs.get(core_job, {}).get("with") or {}
+        if str(core_with.get("run_pytest", "")).strip().lower() == "false":
+            has_custom_tests = any(
+                "pytest" in j.lower() or "test" in j.lower() for j in custom_in_ci
+            )
+            if not has_custom_tests:
+                findings.append(
+                    "ci.yml sets run_pytest: false on ci-core.yml but defines no custom test job"
+                )
 
     # 6. ci_gate wiring.
     gate_job = jobs.get("ci_gate")

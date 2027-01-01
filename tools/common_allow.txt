@@ -210,6 +210,7 @@ letters
 liaison  # check_hygiene: si4ai desk role
 like
 lineage  # check_hygiene: data/artifact provenance term
+link  # check_hygiene: neutral technical/documentation term
 linux
 list
 load
@@ -244,6 +245,7 @@ none
 not
 note
 notes
+nothing  # check_hygiene: ordinary English pronoun
 now
 null
 object
@@ -283,6 +285,7 @@ plan
 plans
 podfile
 poll
+popen  # check_hygiene: Python subprocess.Popen symbol
 port
 power
 powershell
@@ -332,6 +335,7 @@ root
 row
 rows
 ruby
+ruleset  # check_hygiene: GitHub repository ruleset term
 run
 rust
 same
@@ -539,7 +543,6 @@ ohio
 overall
 performant
 playwright
-popen
 proactor
 producer
 prospect
