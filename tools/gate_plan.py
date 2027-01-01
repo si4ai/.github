@@ -150,10 +150,10 @@ def select_for_changes(
     Supports declarative [path_map], [code_buckets], [job_inputs], and [[rule]]
     tables in ci/test-select.toml. Enforces zero-test safety: if a code bucket
     is touched and test_selector returns 0 tests (or raises), pytest_mode falls
-    back to 'full' only when the selector raises. A selector that ran and
-    returned 0 tests is an explicit empty selection: pytest_mode is 'none'
-    (or 'mapped' when other changed files map to tests), never a silent full
-    run. Callers that did not run a selector still get 'full' (recall-biased).
+    back to 'full' (recall-biased), because an empty selector list is not proof
+    that nothing needs testing. Callers that did not run a selector also get
+    'full'. 'none' is only for changes that touch no code bucket, no edited
+    test file, and no mapped path.
     """
     sel_cfg = load_select_config(root)
     job_inputs = rp.load_job_inputs(root)
