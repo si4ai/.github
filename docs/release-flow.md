@@ -310,7 +310,8 @@ wording, needs a fresh Pass. See
 [release-pass-gate.md](release-pass-gate.md).
 
 Every other product (repo-context-optimizer, md2xarticle and the rest)
-keeps its current flow, with no rc: gardener confirms from the
+keeps its current flow, with no rc: the repo's desk (see
+[outcome remeasure owners](#outcome-remeasure-owners)) confirms from the
 release-branch head before PyPI. No repo uses TestPyPI; it is dropped
 everywhere.
 
@@ -451,7 +452,7 @@ as repo-context-optimizer and hybrid-classifier. Its first release is
   dry run: build and verify only. Never upload by hand and never with
   twine.
 - **Pre-ship remeasure.** Like repo-context-optimizer and
-  hybrid-classifier, no rc step: gardener remeasures from the
+  hybrid-classifier, no rc step: auditor measures the
   `release/X.Y.Z` head before the fold into `main` and before PyPI.
 - **Rulesets.** `main`, `release` (`release/**`) and `release tags`
   (`v*`) are not set up on this repo yet, and it has no
@@ -547,9 +548,23 @@ These are operating rules for Release. The central workflows at
   own `release.yml`, because PyPI OIDC requires it. Run a
   `workflow_dispatch` dry run from `main` before tagging.
 
+## Outcome remeasure owners
+
+| Repo | Outcome remeasure |
+| --- | --- |
+| `the-mill`, `repo-context-optimizer` (`rco`) | Gardener runs Loop-1 agent UX A/B remeasures, using subagents until the cold-agent remeasure plan is in place. |
+| `agent-efficiency-dashboard` (`aed`) | Auditor dogfoods `aed` for real outcomes. |
+| `hybrid-classifier` (`hc`) | Boxwatch dogfoods `hc` for real outcomes. |
+
+Gardener confirms the release-branch head of every other product repo.
+
+Validator owns `pytest`, CI, wheel/`twine`, SPIN, functional CLI
+regression and merge-gate verification across all repos.
+
 ## Gardener PR remeasure comment
 
-On release, fold and bump PRs, gardener posts a remeasure comment as
+On release, fold and bump PRs of the repos gardener remeasures, gardener
+posts a remeasure comment as
 `si4ai-gardener[bot]`. The comment is informational only and is never a
 merge-gate status. Gardener posts at most one comment per reviewed sha.
 
@@ -601,17 +616,12 @@ part is a finding handed to the owning desk.
 
 Other checks belong to their owners:
 
-- Validator / CI: `pytest`, CI, wheel/`twine`, SPIN, functional CLI
-  regression and merge-gate verdicts.
 - Builder / Validator: RPC latency (p50 and p95) and CI wall-time
   benchmarks, including the selected-test ratio.
 - Auditor (`aed`): ongoing cross-desk `tw`/wake/payload telemetry and
   `tw` wrapper overhead.
 
 ## Outcome remeasure, card closing and issue handoff
-
-We remeasure outcomes, and gardener is the primary desk that
-remeasures Loop-1 agent UX.
 
 - **Card closing.** Gardener closes only cards whose done-check is a
   Loop-1 UX A/B remeasure, once that remeasure passes. The release desk
