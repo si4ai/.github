@@ -3,6 +3,8 @@
 Shared checks, the org-default PR template, and the guide for a new public
 si4ai repo. Repos call these workflows; they do not copy them.
 
+Bugs and requests: https://github.com/si4ai/.github/issues
+
 ## What is here
 
 | Path | What it is |
