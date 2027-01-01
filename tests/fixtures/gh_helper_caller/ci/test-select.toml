@@ -1,0 +1,207 @@
+# test-selection map read by si4ai/.github tools/gate_plan.py.
+# [[rule]] selects jobs; [code_buckets] selects code that needs tests;
+# [path_map] maps files to tests; [job_inputs] defines reusable-pass inputs.
+# recall is preferred: skipping an applicable test can let a regression merge,
+# while an extra test only uses runner time. no numeric threshold applies.
+# unmapped paths and deleted tests run the full suite.
+
+# package code and classifier artifacts.
+[[rule]]
+paths = ["src/**"]
+jobs = ["pytest", "pytest_py310", "pytest_py311", "pytest_py313", "package", "pack", "codeql_python", "pytest_windows"]
+
+# tests run on every supported python version.
+[[rule]]
+paths = ["tests/**", "conftest.py"]
+jobs = ["pytest", "pytest_py310", "pytest_py311", "pytest_py313", "codeql_python", "pytest_windows"]
+
+# project metadata and ci configuration exercise the complete pipeline.
+[[rule]]
+paths = ["pyproject.toml", "ci/**", ".github/workflows/ci.yml"]
+jobs = ["pytest", "pytest_py310", "pytest_py311", "pytest_py313", "package", "pack", "codeql_python", "codeql_actions", "pytest_windows", "actionlint"]
+
+# the manual and scheduled os workflow.
+[[rule]]
+paths = [".github/workflows/pytest-os.yml"]
+jobs = ["pytest_windows", "codeql_actions", "actionlint"]
+
+# workflow changes run actions analysis and workflow lint.
+[[rule]]
+paths = [".github/**", "workflow-templates/**"]
+jobs = ["codeql_actions", "actionlint"]
+
+# documentation and license files are included in distributions.
+[[rule]]
+paths = ["README.md", "LICENSE"]
+jobs = ["package", "pack"]
+
+# readme content is checked by a unit test.
+[[rule]]
+paths = ["README.md"]
+jobs = ["pytest", "pytest_py310", "pytest_py311", "pytest_py313"]
+
+# examples and recipe documentation are checked by the recipe tests.
+[[rule]]
+paths = ["examples/**"]
+jobs = ["pytest", "pytest_py310", "pytest_py311", "pytest_py313", "package", "pytest_windows"]
+
+[code_buckets]
+paths = ["src/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**"]
+fallback_job = "pytest"
+
+# core modules without a mapping below run the full test suite.
+[path_map]
+"src/agent_efficiency_dashboard/collectors/**" = [
+  "tests/test_collectors.py",
+  "tests/test_transcripts_collector.py",
+  "tests/test_storage_and_analysis.py",
+  "tests/test_recipes.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_cost_per_outcome.py",
+  "tests/test_priors_review.py",
+  "tests/test_session_diagnostics.py",
+  "tests/test_remeasure_nits.py",
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_proxy_vs_outcome_shadow.py",
+]
+"src/agent_efficiency_dashboard/storage/**" = [
+  "tests/test_storage_and_analysis.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_cost_per_outcome.py",
+  "tests/test_remeasure_nits.py",
+  "tests/test_session_diagnostics.py",
+]
+"src/agent_efficiency_dashboard/renderers/**" = [
+  "tests/test_renderers.py",
+  "tests/test_cost_per_outcome.py",
+  "tests/test_session_diagnostics.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+  "tests/test_storage_and_analysis.py",
+  "tests/test_priors_review.py",
+]
+"src/agent_efficiency_dashboard/cli/**" = [
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_cost_per_outcome.py",
+  "tests/test_priors_review.py",
+  "tests/test_proxy_vs_outcome_shadow.py",
+  "tests/test_remeasure_nits.py",
+  "tests/test_session_diagnostics.py",
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_renderers.py",
+]
+"src/agent_efficiency_dashboard/analysis/cost_per_outcome.py" = [
+  "tests/test_cost_per_outcome.py",
+  "tests/test_renderers.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/diff.py" = [
+  "tests/test_storage_and_analysis.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_renderers.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/drags.py" = [
+  "tests/test_storage_and_analysis.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_renderers.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/entities.py" = [
+  "tests/test_storage_and_analysis.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/regressions.py" = [
+  "tests/test_storage_and_analysis.py",
+  "tests/test_session_diagnostics.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/priors_review.py" = [
+  "tests/test_priors_review.py",
+  "tests/test_priors_shared_skills.py",
+  "tests/test_priors_statement_filter.py",
+  "tests/test_dup_conflict_status_quo.py",
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_proxy_vs_outcome_shadow.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/semantic_reviewer.py" = [
+  "tests/test_priors_review.py",
+  "tests/test_priors_shared_skills.py",
+  "tests/test_priors_statement_filter.py",
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/session_diagnostics.py" = [
+  "tests/test_session_diagnostics.py",
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_renderers.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/analysis/shadow_*.py" = [
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_dup_conflict_status_quo.py",
+  "tests/test_proxy_vs_outcome_shadow.py",
+  "tests/test_priors_review.py",
+  "tests/test_session_diagnostics.py",
+  "tests/test_cli.py",
+  "tests/test_cli_format.py",
+  "tests/test_remeasure_nits.py",
+]
+"src/agent_efficiency_dashboard/models/**" = [
+  "tests/test_shadow_candidates.py",
+  "tests/test_shadow_classifiers.py",
+  "tests/test_dup_conflict_status_quo.py",
+  "tests/test_proxy_vs_outcome_shadow.py",
+  "tests/test_priors_review.py",
+  "tests/test_session_diagnostics.py",
+  "tests/test_remeasure_nits.py",
+]
+"README.md" = [
+  "tests/test_proxy_vs_outcome_shadow.py",
+]
+"examples/**" = [
+  "tests/test_recipes.py",
+]
+
+# a job reuses a pass only when every file listed for it is unchanged.
+[job_inputs]
+pytest = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_py310 = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_py311 = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_py313 = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_full = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_windows = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_macos = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_linux_arm64 = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+pytest_os = ["src/**", "tests/**", "pyproject.toml", "conftest.py", "pytest.ini", "ci/**", "README.md", "examples/**", ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", ".github/workflows/macos-check.yml", ".gitattributes"]
+codeql_python = ["src/**", "tests/**", "pyproject.toml", ".github/workflows/ci.yml"]
+codeql_actions = [".github/workflows/**", ".github/actions/**"]
+actionlint = [".github/workflows/**", ".github/actions/**", "ci/**"]
+package = ["src/**", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "ci/**", ".github/workflows/ci.yml", ".github/workflows/release.yml", "examples/**"]
+pack = ["src/**", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "ci/**", ".github/workflows/ci.yml", ".github/workflows/release.yml"]
+hygiene = ["**"]

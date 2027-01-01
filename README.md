@@ -261,6 +261,7 @@ Each has its own page under `docs/`:
 - `docs/codeql.md`: CodeQL code scanning.
 - `docs/dependabot.md`: the Dependabot template and how a repo adopts it.
 - `docs/release-queue.md`: the per-release merge queue ruleset, its app token, and how a repo adopts it.
+- `docs/github-helpers.md`: compact GitHub helpers `si4ai ci wait`, `si4ai pr status`, and `si4ai ci bump-pin`.
 
 Test suites, readme ledger and claims, RCO pack checks and the-mill SQL
 tests stay in each repo.
@@ -277,9 +278,12 @@ si4ai ship --help                 # tools/release_ship.py
 si4ai validate preflight --help   # tools/validator_preflight.py
 si4ai validate post --help        # tools/validator_post.py
 si4ai ci triage --help            # tools/ci_triage.py
+si4ai ci wait --help              # tools/gh_helper.py
+si4ai pr status --help            # tools/gh_helper.py
+si4ai ci bump-pin --help          # tools/gh_helper.py
 ```
 
-v1 has three verbs, `ship`, `validate` and `ci` (`test` waits for v2).
+v1 has four verbs, `ship`, `validate`, `ci` and `pr` (`test` waits for v2).
 Each verb passes its arguments to the wrapped script unchanged.
 
 - Token: when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, `si4ai` mints
