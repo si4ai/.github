@@ -25,6 +25,7 @@ import rulesets_sync as rs  # noqa: E402
 FX = ROOT / "tests" / "fixtures" / "rulesets_sync"
 OWNER = "si4ai"
 ALL = ["the-mill", "repo-context-optimizer", "md2xarticle"]
+MANAGED = ALL + ["hybrid-classifier", "agent-efficiency-dashboard"]
 
 
 def fixture_state() -> dict[str, dict[int, dict]]:
@@ -99,12 +100,15 @@ class TemplateFiles(unittest.TestCase):
     def test_policy_in_the_templates(self):
         t = rs.load_templates()
         rel = rule(t["release"], "required_status_checks")["parameters"]
-        self.assertEqual([c["context"] for c in rel["required_status_checks"]], ["ci_gate"])
+        self.assertEqual(rel["required_status_checks"], [
+            {"context": "ci_gate", "integration_id": 15368},
+            {"context": "pr_text / event"},
+        ])
         self.assertTrue(rel["do_not_enforce_on_create"])
         self.assertNotIn("validator", [c["context"] for c in rel["required_status_checks"]])
         self.assertEqual(rule(t["release"], "pull_request")["parameters"]["required_approving_review_count"], 0)
         main = rule(t["main"], "required_status_checks")["parameters"]
-        self.assertEqual([c["context"] for c in main["required_status_checks"]], ["validator", "ci_gate"])
+        self.assertEqual(main["required_status_checks"], [{"context": "ci_gate", "integration_id": 15368}])
         self.assertTrue(main["strict_required_status_checks_policy"])
         self.assertIn("merge_queue", [r["type"] for r in t["main"]["rules"]])
         for body in t.values():
@@ -114,7 +118,8 @@ class TemplateFiles(unittest.TestCase):
         self.assertEqual({r["type"] for r in t["tags"]["rules"]}, {"update", "deletion", "non_fast_forward"})
 
     def test_every_managed_repo_has_a_valid_override_with_a_why(self):
-        for repo in ALL:
+        self.assertEqual({p.stem for p in (ROOT / "tools" / "rulesets" / "overrides").glob("*.json")}, set(MANAGED))
+        for repo in MANAGED:
             data = rs.load_override(repo)
             for key, section in data.items():
                 self.assertIn(key, rs.KEYS)
@@ -122,7 +127,7 @@ class TemplateFiles(unittest.TestCase):
             rs.desired_for(repo)
 
     def test_overrides_only_touch_main(self):
-        for repo in ALL:
+        for repo in MANAGED:
             self.assertLessEqual(set(rs.load_override(repo)), {"main"}, repo)
 
     def test_unmanaged_repo_is_refused(self):
@@ -162,7 +167,7 @@ class MergeOverride(unittest.TestCase):
         self.assertEqual(got["required_status_checks"], [{"context": "a", "integration_id": 1}])
         self.assertTrue(got["strict_required_status_checks_policy"])
         before = rule(self.t, "required_status_checks")["parameters"]["required_status_checks"]
-        self.assertEqual(len(before), 2, "template untouched")
+        self.assertEqual(before, [{"context": "ci_gate", "integration_id": 15368}], "template untouched")
 
     def test_null_drops_a_rule_and_a_new_type_adds_one(self):
         sec = {"why": "x", "rules": {"merge_queue": None, "required_linear_history": {}}}
@@ -178,24 +183,21 @@ class MergeOverride(unittest.TestCase):
         self.assertEqual(got["bypass_actors"][0]["bypass_mode"], "pull_request")
         self.assertEqual(self.t["bypass_actors"], [])
 
-    def test_the_overrides_that_ship_produce_the_recorded_live_state(self):
-        mill = rs.desired_for("the-mill")["main"]
-        self.assertEqual(
-            sorted(c["context"] for c in rule(mill, "required_status_checks")["parameters"]["required_status_checks"]),
-            sorted(["build_pack", "check_pack", "mill_cli_smoke", "pytest_no_sql", "pytest_sql",
-                    "analyze / analyze (python)", "analyze / analyze (actions)", "validator", "pytest_windows"]))
-        self.assertEqual(mill["bypass_actors"][0]["bypass_mode"], "pull_request")
-        md2 = rs.desired_for("md2xarticle")["main"]
-        self.assertEqual(
-            [c["context"] for c in rule(md2, "required_status_checks")["parameters"]["required_status_checks"]], ["ci_gate"])
-        rco = rs.desired_for("repo-context-optimizer")
-        self.assertEqual(rco, rs.load_templates())
+    def test_the_overrides_that_ship_use_the_shared_templates(self):
+        for repo in MANAGED:
+            with self.subTest(repo=repo):
+                self.assertEqual(rs.load_override(repo), {})
+                self.assertEqual(rs.desired_for(repo), rs.load_templates())
 
 
 class Compare(unittest.TestCase):
     def setUp(self):
         self.want = rs.load_templates()["main"]
         self.have = fixture_state()["repo-context-optimizer"][27083226]
+        # Start the comparison cases from the current main policy.
+        rule(self.have, "required_status_checks")["parameters"]["required_status_checks"] = [
+            {"context": "ci_gate", "integration_id": 15368}
+        ]
 
     def test_equal_ignoring_order_and_unnamed_fields(self):
         have = copy.deepcopy(self.have)
@@ -236,7 +238,7 @@ class Compare(unittest.TestCase):
         have = copy.deepcopy(self.have)
         rule(have, "required_status_checks")["parameters"]["required_status_checks"][0]["integration_id"] = 1
         text = "\n".join(rs.compare(self.want, have))
-        self.assertIn("[changes] rules.required_status_checks.required_status_checks: add validator@5431726; remove validator@1", text)
+        self.assertIn("[changes] rules.required_status_checks.required_status_checks: add ci_gate@15368; remove ci_gate@1", text)
 
     def test_unreadable_bypass_actors_are_reported_not_guessed(self):
         have = copy.deepcopy(self.have)
@@ -258,17 +260,23 @@ class Compare(unittest.TestCase):
 
 EXPECTED_PLAN = """\
 == si4ai/the-mill
-  release: 'release' matches the template (plus the repo override)
-  main: 'main' matches the template (plus the repo override)
+  release: 'release' would be UPDATED (ruleset 28377996)
+    [tightens] rules.required_status_checks.required_status_checks: add pr_text / event@None
+  main: 'main' would be UPDATED (ruleset 25370341)
+    [tightens] bypass_actors: remove RepositoryRole#5:pull_request
+    [changes] rules.required_status_checks.required_status_checks: add ci_gate@15368; remove analyze / analyze (actions)@15368, analyze / analyze (python)@15368, build_pack@15368, check_pack@15368, mill_cli_smoke@15368, pytest_no_sql@15368, pytest_sql@15368, pytest_windows@15368, validator@5431726
   tags: 'release tags' matches the template (plus the repo override)
 == si4ai/repo-context-optimizer
   release: 'release' would be UPDATED (ruleset 28377994)
     [loosens] rules.required_status_checks.do_not_enforce_on_create: False -> True
-  main: 'main' matches the template (plus the repo override)
+    [tightens] rules.required_status_checks.required_status_checks: add pr_text / event@None
+  main: 'main' would be UPDATED (ruleset 27083226)
+    [loosens] rules.required_status_checks.required_status_checks: remove validator@5431726
   tags: 'release tags' matches the template (plus the repo override)
 == si4ai/md2xarticle
   release: 'release' would be UPDATED (ruleset 28378068)
     [loosens] rules.required_status_checks.do_not_enforce_on_create: False -> True
+    [tightens] rules.required_status_checks.required_status_checks: add pr_text / event@None
   main: 'main' would be UPDATED (ruleset 27713459)
     [tightens] add rule merge_queue
     [tightens] rules.pull_request.allowed_merge_methods: disallow rebase
@@ -276,7 +284,7 @@ EXPECTED_PLAN = """\
   tags: 'release tags' would be UPDATED (ruleset 27769575)
     note: adopted ruleset 27769575 ('release-tags') by its target and ref list
     [changes] name: 'release-tags' -> 'release tags'
-dry run: 4 ruleset change(s) planned, none made"""
+dry run: 7 ruleset change(s) planned, none made"""
 
 
 class PlanAndApply(unittest.TestCase):
@@ -296,8 +304,11 @@ class PlanAndApply(unittest.TestCase):
             ("PUT", "/repos/si4ai/md2xarticle/rulesets/28378068"),
             ("PUT", "/repos/si4ai/md2xarticle/rulesets/27713459"),
             ("PUT", "/repos/si4ai/md2xarticle/rulesets/27769575"),
+            ("PUT", "/repos/si4ai/repo-context-optimizer/rulesets/27083226"),
+            ("PUT", "/repos/si4ai/the-mill/rulesets/25370341"),
+            ("PUT", "/repos/si4ai/the-mill/rulesets/28377996"),
         ]))
-        self.assertEqual(out[-1], "applied: 4 ruleset change(s)")
+        self.assertEqual(out[-1], "applied: 7 ruleset change(s)")
 
     def test_second_apply_finds_nothing_to_do(self):
         gh = FakeGithub()
@@ -330,6 +341,27 @@ class PlanAndApply(unittest.TestCase):
         created = [d for d in gh.state["repo-context-optimizer"].values() if d["name"] == "release tags"][0]
         self.assertEqual(body_keys - set(created), set())
 
+    def test_agent_efficiency_dashboard_syncs_to_shared_templates(self):
+        repo = "agent-efficiency-dashboard"
+        path = f"/repos/si4ai/{repo}/rulesets"
+        gh = FakeGithub(state={repo: {}})
+        code, out = run_cli(["plan", "--repos", repo], gh)
+        self.assertEqual(code, 0)
+        self.assertEqual(gh.writes, [])
+        for key, body in rs.load_templates().items():
+            self.assertIn(f"  {key}: '{body['name']}' would be CREATED", out)
+        code, out = run_cli(["apply", "--repos", repo], gh)
+        self.assertEqual(code, 0)
+        self.assertEqual(gh.writes, [("POST", path)] * 3)
+        live = {d["name"]: d for d in gh.state[repo].values()}
+        for body in rs.load_templates().values():
+            self.assertEqual(rs.compare(body, live[body["name"]]), [])
+        gh.writes.clear()
+        code, out = run_cli(["apply", "--repos", repo], gh)
+        self.assertEqual(code, 0)
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(out[-1], "applied: 0 ruleset change(s)")
+
     def test_other_rulesets_are_listed_and_left_alone(self):
         queue = {"id": 7, "name": "merge queue release/9.9", "target": "branch", "source_type": "Repository",
                  "enforcement": "active", "bypass_actors": [],
@@ -338,7 +370,10 @@ class PlanAndApply(unittest.TestCase):
         inherited = {"id": 8, "name": "main", "target": "branch", "source_type": "Organization",
                      "enforcement": "active", "bypass_actors": [], "rules": [],
                      "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}}}
-        gh = FakeGithub(extra={"the-mill": [queue, inherited]})
+        # first sync the managed rulesets; leave the other ones untouched.
+        synced = FakeGithub()
+        run_cli(["apply", "--repos", "the-mill"], synced)
+        gh = FakeGithub(state=synced.state, extra={"the-mill": [queue, inherited]})
         code, out = run_cli(["apply", "--repos", "the-mill"], gh)
         self.assertEqual(code, 0)
         self.assertIn("  left alone: 7 'merge queue release/9.9' (branch)", out)
@@ -409,6 +444,21 @@ class Workflows(unittest.TestCase):
         self.assertIn("workflow_dispatch:", text)
         self.assertNotIn("push:", text)
         self.assertNotIn("pull_request:", text)
+
+    def test_self_caller_covers_managed_repos_and_is_manual_only(self):
+        text = (ROOT / ".github" / "workflows" / "rulesets_sync_self.yml").read_text(encoding="utf-8")
+        triggers = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        events = re.findall(r"^  ([\w-]+):", triggers, re.MULTILINE)
+        self.assertEqual(events, ["workflow_dispatch"])
+        match = re.search(r'^      repos:\n(?:        .*\n)*?        default: "([^"]*)"', triggers, re.MULTILINE)
+        self.assertIsNotNone(match)
+        repos = match.group(1).split(",")
+        self.assertEqual(repos, MANAGED)
+        self.assertEqual(set(repos), {p.stem for p in (ROOT / "tools" / "rulesets" / "overrides").glob("*.json")})
+        for repo in (".github", "hc-registry"):
+            self.assertNotIn(repo, repos)
+            with self.assertRaisesRegex(rs.SyncError, "not managed"):
+                rs.load_override(repo)
 
 
 if __name__ == "__main__":
