@@ -1,12 +1,66 @@
 # CI setup
 
-How CI is wired in the si4ai repos. This page describes what the-mill and
-repo-context-optimizer (rco) run today. It does not repeat the release
-flow: see [release-flow.md](release-flow.md) for how work reaches `main`,
-and [validator-pass.md](validator-pass.md) for the Validator status check.
+How CI is wired in the si4ai repos. This page describes the shared CI
+merged in si4ai/.github at `1478f5fb`. Product repos that have not adopted
+it still run their older callers (see "What each repo runs"). It does not
+repeat the release flow: see [release-flow.md](release-flow.md) for how
+work reaches `main`, [reuse-pass.md](reuse-pass.md) for skipping jobs that
+already passed, and [validator-pass.md](validator-pass.md) for the
+Validator status check.
 
-Last read against the workflows of the-mill (`release/0.8.20`, the branch
-that folds into `main` next) and rco (`release/0.2.3`) on 2026-12-04.
+## Shared core CI and thin callers
+
+Each migrated repo has a thin `.github/workflows/ci.yml`, copied from
+[`workflow-templates/ci.yml`](../workflow-templates/ci.yml). Its `core`
+job calls the reusable `.github/workflows/ci-core.yml` at a full commit
+SHA. The repo caller keeps only its repo-specific jobs (SQL, SPIN and
+similar suites) and the final `ci_gate`. Fix a CI bug in the shared
+workflow here, then roll the new pin out to every repo.
+
+1. **Fast pre-CI gate.** `select`, `hygiene` and `hidden_code` start
+   together. `select` plans the jobs and also runs `check_pins` and
+   `check_drift`. `hygiene` scans the commit range with
+   `tools/check_hygiene.py --strict`, and `hidden_code` runs
+   `tools/check_hidden_code.py`. `reuse` looks up earlier passes after
+   `select`. If a pre-CI check fails, no test, CodeQL or pack job starts.
+2. **Heavy jobs.** Linux `pytest` (3.10), `pytest_py311`,
+   `pytest_py313`, `pytest_windows`, `codeql_python`, `codeql_actions`
+   and `pack` run when planned and not reused. `actionlint` and
+   `validator` also depend on `select`. When `actionlint` is not
+   installed, its job installs a pinned version and verifies its sha256.
+3. **Core gate.** `core_gate` (`if: always()`) runs
+   `tools/gate_plan.py judge --core-only` and proves reused skips again.
+   A planned core job that `ci-core.yml` does not implement, such as
+   `pytest_macos` or `pytest_linux_arm64`, fails the gate; it is never
+   dropped silently.
+4. **Repo-specific jobs and `ci_gate`.** In the caller template, a custom
+   job waits for `core` and runs when `pre_ci_ok` is `true` and the
+   plan names it. The caller's `ci_gate` (`if: always()`) runs
+   `tools/gate_plan.py judge --caller`: it is green only when the core
+   succeeded, `core_ok` is `true`, and every custom job matches the plan.
+
+The hygiene classifier is opt-in and **shadow-only**. Give
+`tools/check_hygiene.py` `--shadow-log PATH` to write redacted candidate
+records, optionally with `--shadow-model PATH` to score them. Shadow
+logging is off by default, `ci-core.yml` does not enable it, and it never
+changes hygiene findings or exit codes. Deterministic strict hygiene with
+the shared allow-list remains the blocking check. Allow-list
+entries in `tools/common_allow.txt` carry inline reason comments.
+
+### Separate PR text workflow
+
+Copy [`workflow-templates/pr_text.yml`](../workflow-templates/pr_text.yml)
+to the repo's `.github/workflows/pr_text.yml`, at the same SHA as
+`ci.yml`. It calls the shared `.github/workflows/pr_text.yml`.
+
+`ci.yml` listens for pull requests that are `opened`, `synchronize` or
+`reopened`, plus `merge_group`, pushes to `main` and manual dispatch.
+Only `pr_text.yml` also listens for `edited`, and it has its own
+concurrency group. Editing a PR title or body therefore never cancels or
+reruns code CI. The required checks for a migrated repo are `ci_gate` and `pr_text / event`.
+On `merge_group`, `ci_gate` checks the latest title and body again
+before merging. A legacy `ci.yml` that still receives an `edited` event
+plans the same jobs as any other run of that commit.
 
 ## One rule for every job: skip at the job, never at the workflow
 
@@ -19,12 +73,19 @@ and GitHub counts SKIPPED as passing for a required check.
 
 ## Path map: file pattern to the check that verifies it
 
-A `select` job runs first. It diffs the pull request (or queue entry, or
-push) against its base, matches the changed paths to a map file, and
-writes one `job=true|false` output per path-selected job. Each later job
-has `needs: select` and `if: needs.select.outputs.<job> == 'true'`.
+In `ci-core.yml`, the `select` job runs `tools/gate_plan.py select`,
+`scope` and `plan`. It diffs the pull request (or queue entry, or push)
+against its base and matches the changed paths to `ci/test-select.toml`.
+It combines those flags with the event rules in `ci/gate.toml` and writes
+one JSON `plan` list. Each later job runs when the plan names it. The
+supported keys are listed at the top of `tools/gate_plan.py`; `[path_map]`,
+`[code_buckets]` and `[job_inputs]` in `ci/test-select.toml` map files to
+tests, define code changes and define each job's input files.
 
-| Repo | Selector | Map |
+Some legacy callers and si4ai/.github itself still use the older
+selector below, whose outputs are one `job=true|false` flag per job:
+
+| repository | selector in the older caller | path file |
 | :--- | :--- | :--- |
 | the-mill | `ci/test_select.py` | `ci/test-select.toml` |
 | repo-context-optimizer | `ci/test_select.py` | `ci/test-select.toml` |
@@ -56,43 +117,64 @@ file.
 
 ## Tests: run only what `rco tests` selects
 
-The pytest job does not run the whole suite. It runs
-`ci/run_selected_tests.py`, which asks `rco tests` for the tests that
-cover the changed code and runs those, and nothing when none apply. rco
-also records the tree that passed (an artifact named `rco-passed-<digest>`),
-and the job looks for that record first: a tree that already passed on its
-pull request is not run again on the queue entry or the push to `main`.
-Tests run once per change.
+When a change touches code, `tools/gate_plan.py select` asks `rco tests`
+(rco 0.4.10) for the tests that cover it and runs those together with any
+tests mapped by `[path_map]`. If `rco tests` returns zero tests or fails,
+or no selector ran, the planner falls back to the full pytest suite.
+Changed tests with no code change run those tests. Non-code changes keep
+`pytest_mode=none` unless they map to a test.
 
-The full suite runs in three places only: the Windows job on a merge into
-`main`, the fold of a release branch into `main`, and a manual dispatch.
+Before a heavy job starts, `reuse` looks for an earlier pass with the
+same fingerprint through the GitHub API. A proven earlier pass skips that
+job. See [reuse-pass.md](reuse-pass.md).
 
-Selection by the changed language (a one-language change runs no other
-language's tests) is being built.
+## Python versions and reuse policies
 
-## Windows: on merges into `main` only, and it blocks there
+| Event or change | Linux Python versions when pytest is planned |
+| :--- | :--- |
+| Ordinary feature PR onto `release/*` | 3.10 only (`pytest`) |
+| Change to `pyproject.toml`, packaging files, dependencies or lockfiles | 3.10, 3.11, 3.13 |
+| Release fold into `main`, `merge_group` into `main`, push to `main` | 3.10, 3.11, 3.13 |
+| Off-peak `schedule` and manual `workflow_dispatch` (`suite` `auto` or `all`) | 3.10, 3.11, 3.13 |
+
+The dependency and lockfile list is `PYTHON_MATRIX_GLOBS` in
+`tools/change_class.py`. A repo may override the extra matrix jobs with
+`python_matrix` in `ci/gate.toml`. The caller template has no `schedule`
+trigger; add one to the caller's `ci.yml` to run the full Linux matrix
+off-peak. A fallback from zero selected tests uses the same Python
+versions: 3.10 on an ordinary PR, the full matrix when a trigger above
+applies.
+
+- **Policy #2.** A post-merge `push` reuses passing jobs with the same
+  fingerprint, including those from `merge_group`, when the newest
+  conclusive run for that fingerprint passed. A push to `main` keeps full
+  scope and only full passes satisfy it.
+- **Policy #3.** A direct pull request into `main` from the same repo may
+  reuse earlier passes. Pull requests from forks never reuse and run fresh.
+
+## Windows: blocks merges when planned
 
 Linux tests catch functionality. Windows catches only platform issues:
 paths and drive letters, case-insensitive compares, CRLF line endings,
 file locking on delete or rename, the default cp1252 encoding, and
 process and shell quoting.
 
-The Windows job runs the full suite, not a selected subset, when the
-gate plan names it (`into_main` in `ci/gate.toml`): a pull request whose
-base is `main`, a merge-queue entry whose base is `refs/heads/main`, or
-the push to `main` after the merge. The job reads the plan from `select`
-rather than deciding for itself, so it runs exactly when `ci_gate`
-expects it. Card pull requests and queue runs into `release/**`, and
-pushes to other branches, skip it at the job level. It has no
-`continue-on-error`. The required check that blocks the merge is the one
-that covers it: `ci_gate` where a gate is the required check (the-mill,
-rco), or the Windows check name itself in the `main` ruleset.
+In `ci-core.yml`, `pytest_windows` runs when the plan names it, normally
+through `into_main` (a pull request, merge-queue entry or push onto
+`main`) or `into_release` (targeted `release/*` checks). The Linux
+`select` job computes which Windows tests apply and passes those tests
+to Windows. If no Windows test applies, `pytest_windows` is left out
+of a non-full plan. Full scope runs the full suite. The default Windows
+matrix is Python 3.10 and 3.13 (`python_versions`).
+
+Each Windows leg checks its own reuse key first. A leg that runs fresh
+records its reuse key only after its tests succeed. The job has no
+`continue-on-error`, so a Windows failure fails `core_gate` and the
+required `ci_gate`.
 
 Do not skip Windows on `release/**` while that ruleset still requires the
 Windows check names. Drop the names from the release ruleset first, or the
 pull request waits for a check that never runs.
-
-Where each repo stands is in the last table on this page.
 
 ## The Validator pass runs only on merges into `main`
 
@@ -130,10 +212,16 @@ Every repo with release branches has a `release` ruleset on
 | Pull request required (no direct push) | yes | yes |
 | No force-push (`non_fast_forward`) | yes | yes |
 | No deletion | yes | yes |
-| Required checks | the repo's list, including `validator` | `ci_gate` only (the-mill, rco) |
+| Required checks | the repo's list, including `validator` | `ci_gate` only before migration; `ci_gate` and `pr_text / event` with the thin caller |
 
 The `release/**` ruleset keeps a bypass for the repository admin role. It
 is for repair, not for routine merges.
+
+When a repo adopts the thin caller, Release updates its branch rulesets
+in lockstep: `ci_gate` replaces any old individual job names, and
+`pr_text / event` becomes a required check. For repos not yet migrated,
+this ruleset change is **planned** and happens with that repo's rollout.
+macOS checks stay outside required checks.
 
 Required checks must be ones that always report. `ci_gate` is the check
 that always runs: it is published at the end of the workflows on the sha
@@ -188,28 +276,186 @@ gives the reset time. It does not wait the limit out and does not retry.
 A 403 for a missing permission is not a rate limit and is reported as
 that.
 
-## The gate design is under trial
+## The CI gate
 
-Today each of the-mill and rco ends a workflow with a one-shot signal job
-(`ci_gate_signal`, `if: always()`, 5-minute timeout) that reads the jobs
-API once and publishes the required `ci_gate` check. It exits at once if
-other workflows on the sha are still running. This is the version in
-use. It has had edge-case bugs: results mixed across waves of the same
-sha, a main-only job that had not run counted as red, and a last-signal
-race from lag in the jobs API.
+`ci-core.yml` ends with `core_gate`, and the thin caller ends with one
+`ci_gate` job (`if: always()`, 5-minute timeout). Neither polls or holds
+a runner while waiting for other jobs. si4ai/.github itself runs its own
+`.github/workflows/ci.yml` with one `ci_gate` job that needs every other
+job. Some unmigrated repos still use an older `ci_gate_signal` job or
+`ci_gate.py --wait`; those remain only until that repo migrates.
 
-A single workflow with one `ci_gate` job that has `needs:` on every other
-job is under trial on rco. Until the trial result is in, the gate code
-is not copied to other repos and this page does not describe the gate
-steps. md2xarticle still runs its older gate that waits for the jobs
-(`ci_gate.py --wait`).
+## Repo-specific suites and common checks
+
+Every migrated repo inherits the common checks from
+`.github/workflows/ci-core.yml` through its thin caller
+(`select`, `reuse`, `pytest`, `pytest_py311`, `pytest_py313`,
+`pytest_windows`, split `codeql_python` and `codeql_actions`, `pack`,
+`hygiene`, `hidden_code`, `actionlint`, `validator`, and `core_gate`).
+
+Repos with their own custom suites (such as `the-mill` MySQL `sql_book` or
+SPIN `protocol_conformance`, `repo-context-optimizer` `readme_ledger` and
+`config_tamper`, or `md2xarticle` `offline`) plug them into the same
+planner and gate in three places:
+
+1. `ci/gate.toml`: register the job under `flagged` (or `[fold]`).
+2. `ci/test-select.toml`: declare the job's trigger globs (`[[rule]]`) and
+   input-hash globs (`[job_inputs]`), plus any `[path_map]` overrides
+   (for example mapping `.github/workflows/release.yml` to its workflow unit
+   test so a change to only that file runs only that test).
+3. `.github/workflows/ci.yml`: add the job with `needs: core`, guarded by
+   `needs.core.outputs.pre_ci_ok == 'true'` and
+   `contains(fromJSON(needs.core.outputs.plan || '[]'), '<job>')`, and list
+   it in `ci_gate.needs`.
+
+## Drift checks, triage and repeatable verification
+
+### Deterministic drift check
+
+`si4ai ci check-drift` (`tools/check_drift.py`) compares a repo's
+`.github/workflows/ci.yml` with the shared contract. It uses no
+classifier. It reports drift when:
+
+- `ci.yml` does not call `ci-core.yml` exactly once at a full commit SHA,
+  or the si4ai/.github pins across workflows differ;
+- `ci.yml` duplicates a common job, defines a local `package` job, or
+  defines a blocking macOS job;
+- `ci.yml` listens for `edited` while `pr_text.yml` exists;
+- `ci/gate.toml` is missing, or names a core job that `ci-core.yml` does
+  not implement;
+- custom jobs in `ci.yml` and `ci/gate.toml` differ, or `ci_gate` is
+  missing or does not need `core` and every custom job.
+
+`ci-core.yml` runs this check in `select` by default (`check_drift`;
+only this repo's live fixture turns it off). `si4ai ship preflight`
+also runs it on a repo that has `.github/workflows/ci.yml`, and fails
+closed on any drift. There is no bypass flag. The compact preflight line
+prints `drift=...`. A repo on an older caller must migrate before shipping with
+the updated CLI.
+
+### Diagnose failures
+
+`si4ai ci triage <run-id>` or `si4ai ci triage --pr N --repo OWNER/REPO`
+is a read-only summary of failed CI jobs. Add `--job` for one job, or
+`--json` for machine-readable output.
+
+### Permanent live fixtures
+
+si4ai/.github keeps a permanent live runner fixture, `core_fixture`, in
+its own `.github/workflows/ci.yml`. It calls this repo's own
+`ci-core.yml` on every pull request, merge-queue entry and push to
+`main`, using `ci/core-fixture-gate.toml`:
+
+- Linux runs `tests/test_ci_core_fixture.py` on Python 3.10.
+- Windows runs the same tests on Python 3.10 for pull requests,
+  merge-queue entries and pushes into `main`.
+- The `pack` fixture builds `tests/fixtures/pack_repo` in a fresh
+  temporary git repo and runs strict `tools/check_pack.py`.
+
+The fixture and the unit tests make CI changes verify themselves before a
+new pin rolls out.
+
+### Canary
+
+`si4ai ci canary` (`tools/ci_canary.py`) repeats up to five checks on a
+product repo: drift is clean, a failed pre-CI run skipped heavy jobs,
+editing PR text ran `pr_text` without cancelling `ci.yml`, a docs-only
+PR skipped heavy jobs while `ci_gate` passed, and a post-merge push to
+`main` reused `merge_group` with no test reruns. Pass the runs with
+`--pre-ci-run`, `--edit-pr`, `--docs-run`, `--merge-sha`, plus `--repo`
+and `--root`. When the merged commit has no `merge_group` run, the push
+check reports `N/A (no merge queue)`.
+
+## OS tests, runner deferral, and manual runs
+
+`ci-core.yml` runs Windows itself. The separate shared
+`.github/workflows/pytest_os.yml` covers `pytest_windows`
+(`windows-latest`), `pytest_macos` (`macos-latest`), and
+`pytest_linux_arm64` (`ubuntu-24.04-arm`), using `rco tests --os`
+(rco 0.4.10). Legacy callers use it directly; migrated repos can use it
+from a separate scheduled or manual workflow
+(`workflow-templates/pytest-os.yml`).
+
+- Every current and future product repo must copy three templates at the
+  same pin: `workflow-templates/ci.yml`, `workflow-templates/pr_text.yml`
+  and `workflow-templates/pytest-os.yml` into `.github/workflows/`.
+  `tools/check_drift.py` fails when any part of this stack is missing or
+  misconfigured.
+- The separate `.github/workflows/pytest-os.yml` sets
+  `daily_os_check: true`. Each daily off-peak schedule then runs both
+  macOS and Linux ARM64, as well as Windows unless the caller disables it.
+  Manual dispatch runs all three by default or a selected target. It is
+  outside `ci_gate` and never blocks a merge, fold or release.
+  When migrating an existing repo, replace its legacy `macos-check.yml`
+  with this template and remove the old file to avoid duplicate runs.
+  `check_drift.py` also accepts the same unified caller saved under the
+  existing `macos-check.yml` filename, provided it runs both macOS and
+  Linux ARM64 without a legacy pre-check.
+- In `pytest_os.yml`, if a runner cannot be acquired before the job starts
+  and `defer_unavailable: true` is set, `os_gate` logs a notice and
+  defers that OS check to the off-peak schedule. A real test failure fails
+  `os_gate` red. If downloading the per-leg status artifacts fails, or a
+  required leg record is missing, `os_gate` also fails red.
+- Every passing OS job in `pytest_os.yml`, including manual
+  `workflow_dispatch` and off-peak `schedule` runs, records a v2
+  `reuse-key` fingerprint for follow-up runs.
+- The thin caller accepts `workflow_dispatch` inputs `suite` (`auto`,
+  `all`, or a job name) and `os_scope` (`selected` or `full`). A separate
+  `pytest-os.yml` accepts `os`, `scope`, `python_versions` and
+  `defer_unavailable`.
 
 ## What each repo runs
 
-| Repo | Path-selected jobs | rco tests | Windows on `main` | Validator pass |
-| :--- | :--- | :--- | :--- | :--- |
-| the-mill | yes | no (its selector picks whole suites, run once per change) | `pytest_windows` (on `release/0.8.20`, folds into `main` next) | the `validator` status, `main` ruleset |
-| repo-context-optimizer | yes | yes | `pytest_windows` | the `validator` status, `main` ruleset |
-| md2xarticle | yes | yes | `pytest` and `package` Windows cells | the `grok-bot` desk, not a required check |
-| si4ai/.github | being added | no | being added | the `validator` status, `main` ruleset |
-| grokbot-wake-relay | being added | no | being added | none (no ruleset) |
+| Repo | Shared `ci-core.yml` rollout | Repo-specific suites | Validator pass |
+| :--- | :--- | :--- | :--- |
+| `agent-efficiency-dashboard` | uses `ci-core.yml` on `main`: thin `ci.yml` and separate `pr_text.yml`, pinned to `6f06041`. Updating to `1478f5fb` is pending. Older release branches keep their old caller. No merge queue. | CLI smoke checks | none required by a ruleset |
+| `the-mill` | **Pending** Validator central sign-off | `pytest_sql` / `sql_book`, `protocol_select` (SPIN), `mill_cli_smoke` | `validator` status, `main` ruleset |
+| `repo-context-optimizer` | **Pending** Validator central sign-off | `readme_ledger`, `config_tamper`, `protocol_select` | `validator` status, `main` ruleset |
+| `hybrid-classifier` | **Pending** Validator central sign-off | classifier accuracy and protocol checks | `validator` status |
+| `md2xarticle` | **Pending** Validator central sign-off | `offline` | `validator_pass` |
+| `si4ai/.github` | Own `ci.yml`; calls its local `ci-core.yml` as the live `core_fixture` | workflow and policy fixture suite | none (merges on green CI) |
+
+Pending repos still run their previous CI. After Validator signs off on
+the central changes, each pending repo migrates, and Validator runs its
+normal pass on each migrated repo that has not been validated. Release and
+Auditor give input for the parts they own; Validator gives the final pass.
+
+## Change classes and filter tradeoffs
+
+`tools/gate_plan.py select` narrows a change only when it is proven narrow
+(`tools/change_class.py`). Selection is recall-biased: a wrong skip can merge
+a regression, while a wrong run only costs runner time. Unknown application
+code, a selector that did not run, an rco error, an unknown rco select mode,
+and shared pins that cannot be compared all keep the broader plan.
+
+- Pin-only: every changed line moves a `si4ai/.github` commit SHA in
+  `.github/workflows/**` or `.github/si4ai-pin`. The shared commits are
+  compared in the `.si4ai-github` checkout. A publish/release-only shared
+  change plans workflow lint and the pin check; a change to only
+  `tools/run_os_pytest.py` plans a pytest collection smoke run; anything else
+- Docs-only: `docs/**` and Markdown outside `tests/`, excluding packaged root
+  files such as `README.md` and `LICENSE`, plan doc and hygiene checks only.
+  Tests a repo maps to a doc in `[path_map]` still run. `verify/spin/**`,
+  protocol docs (`docs/protocol*`), and wake and hold code are never
+  docs-only.
+- Spin-only: `verify/spin/**` plans the spin/protocol jobs and their mapped
+  tests, not CodeQL or packaging.
+- Zero selected tests: when a code bucket is touched and `rco tests` returns
+  zero tests, `gate_plan.py` falls back to full `pytest` (Python 3.10 on
+  ordinary PRs, full 3.10/3.11/3.13 matrix when full-matrix policy applies).
+  Non-code changes (docs-only or pin-only) keep `pytest_mode=none`.
+- Policy #1 red-`main` ownership: if a Python 3.11 or 3.13-only break surfaces
+  on `main` after passing single-version 3.10 PR CI, **Builder** owns fixing
+  the red `main` branch promptly.
+- Hygiene shadow scorer: the personal-name hygiene classifier is opt-in
+  (`--shadow-log` / `--shadow-model`) and runs in **shadow-only** mode
+  (advisory logging, never gating) until parity is proven on `the-mill` pack
+  data.
+
+`tools/check_pins.py` is a blocking check, so it is precision-biased: it fails
+only when a `si4ai/.github` reference is not one shared full commit SHA.
+
+OS test applicability (`rco tests --os windows`) is computed once in the
+Linux `select` job. When no Windows tests apply, `pytest_windows` is left out
+of the plan. When the outer selection succeeded, `pytest_os.yml` skips its own
+select runner and uses the passed result (`preselected`).

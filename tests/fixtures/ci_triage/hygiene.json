@@ -1,0 +1,39 @@
+{
+  "run": {
+    "id": 53003811329,
+    "name": "ci",
+    "path": ".github/workflows/ci.yml",
+    "head_branch": "auditor/spin-0.3.0",
+    "head_sha": "001eccc7041c00a4fa15ad9d55ce8ec9f593e2a2",
+    "status": "completed",
+    "conclusion": "failure",
+    "run_attempt": 1
+  },
+  "jobs": [
+    {
+      "id": 164116538149,
+      "name": "hygiene / hygiene_report",
+      "status": "completed",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Run set -euo pipefail",
+          "conclusion": "failure"
+        }
+      ],
+      "log": "2026-12-31T16:57:45.0000000Z ##[group]Run tests\n2026-12-31T16:57:45.0000000Z python -m pytest\n2026-12-31T16:57:45.0000000Z ##[endgroup]\n2026-12-31T16:57:45.0000000Z hygiene report: d684840a645e..001eccc7041c\n2026-12-31T16:57:45.0000000Z 1 finding(s):\n2026-12-31T16:57:45.0000000Z - personal name token in git commit 69df41920dfe diff\n2026-12-31T16:57:45.0000000Z the report names the kind and the path or commit, never the matched text.\n2026-12-31T16:57:45.0000000Z ##[error]Process completed with exit code 1.\n2026-12-31T16:57:45.0000000Z Post job cleanup.\n"
+    },
+    {
+      "id": 164117871303,
+      "name": "ci_gate",
+      "status": "completed",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Judge the plan",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  ]
+}

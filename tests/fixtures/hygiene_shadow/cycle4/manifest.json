@@ -1,0 +1,30 @@
+{
+  "allow_judge": false,
+  "calibration": "platt",
+  "classifier": "hygiene_personal_names",
+  "cycle": 4,
+  "files": {
+    "calibrator.json": "592f7654d79f76ddc95ebf754aef2d4476848e67a191540ded633997e7cb3de2",
+    "head.json": "2202a4e475340b7e2a01ccf5204c9f43ac717c9c4ddaefb1401087d2c72f958e",
+    "profiles.json": "3f7d8734c56340522a23c639a0638299072fa5c9d604a8ea872fe671d18ca46a"
+  },
+  "head_type": "linear_logistic",
+  "labels": [
+    "personal_name"
+  ],
+  "manifest_sha256": "4cbbab14fc310b4a6df38ecc3afc41edd0e2fe829522329600b936abc5315626",
+  "pack": "hygiene_personal_names",
+  "profiles": [
+    "balanced",
+    "precision"
+  ],
+  "rollout": "shadow_candidate",
+  "seed": 42,
+  "split_sha256": {
+    "test.jsonl": "897c46e438e5b9d653b8ebc3feb8bcdc82e60a65139f72ac31d3680effc0fbbb",
+    "train.jsonl": "8ff23e3e0900f3e2d36d735a3195f68afdbeda0d2cef62f7a37ad2ca76236a0c",
+    "val.jsonl": "a2a9567f41a7f2c574ebd11b9f1a39b98f83a31c1d06823428a135d6ff57d62b"
+  },
+  "status": "promoted",
+  "version": "v0001"
+}

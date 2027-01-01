@@ -17,7 +17,12 @@ from __future__ import annotations
 
 import os
 import sys
-import tomllib
+import sys as _sys
+from pathlib import Path as _Path
+_tools_dir = str(_Path(__file__).resolve().parent)
+if _tools_dir not in _sys.path:
+    _sys.path.insert(0, _tools_dir)
+import _toml_compat as tomllib  # noqa: E402
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -8,9 +8,8 @@ name: ci
 
 on:
   pull_request:
-    # edited: pr_text checks the PR body, so a body edit re-runs the whole
-    # plan for the same commit.
-    types: [opened, edited, synchronize, reopened]
+    # Title and body edits run only pr_text_pr.yml.
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
   merge_group:
@@ -52,7 +51,7 @@ jobs:
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
-        run: python3 tools/gate_plan.py plan
+        run: python3 tools/gate_plan.py plan --separate-pr-text
 
   # Skipped at the job level when no changed file selects it (docs only),
   # so the required check reports SKIPPED. If select fails the job still
@@ -77,6 +76,43 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
+
+      - name: prepare publish container smoke test
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          root = Path(os.environ['GITHUB_WORKSPACE'])
+          sys.path.insert(0, str(root / 'tests'))
+          from test_shared_release import ACTION, LOCAL_CONTAINER, PYPI_SHA, PYPI_DIGEST, step_run, text
+
+          # Run the real digest check and preparation step. Only the smoke
+          # copy changes the entrypoint, so this test never uploads anything.
+          env = dict(os.environ, ACTION_SHA=PYPI_SHA, WANT_DIGEST=PYPI_DIGEST,
+                     ACTION_PATH=str(ACTION.parent))
+          for name in ('publish image digest matches pin', 'prepare pinned publish container action'):
+              subprocess.run(['bash', '-c', step_run(text(ACTION), name)], cwd=root, env=env, check=True)
+          target = root / LOCAL_CONTAINER / 'action.yml'
+          with target.open('a', encoding='utf-8') as f:
+              f.write('  entrypoint: /bin/bash\n  args:\n    - -c\n    - ')
+              f.write(json.dumps("set -eu; test -x /app/twine-upload.sh; test \"${INPUT_USER}\" = __token__; test \"${INPUT_ATTESTATIONS}\" = true; /root/.local/bin/twine --version; touch /github/workspace/.publish-pypi-smoke") + '\n')
+          wrapper = root / '.github/.tmp/publish-pypi-smoke'
+          wrapper.mkdir(parents=True, exist_ok=True)
+          data = {
+              'name': 'publish-pypi-smoke',
+              'description': 'run the pinned publish container without uploading',
+              'runs': {'using': 'composite', 'steps': [
+                  {'uses': LOCAL_CONTAINER, 'with': {'user': '__token__', 'attestations': 'true'}}
+              ]},
+          }
+          (wrapper / 'action.yml').write_text(json.dumps(data), encoding='utf-8')
+          PY
+      - name: run publish container from a nested composite
+        uses: ./.github/.tmp/publish-pypi-smoke
+      - name: publish container smoke test passed
+        shell: bash
+        run: test -f .publish-pypi-smoke
 
   # Windows runs only on a pull request or merge-group whose base is
   # main. A failure should block that merge once the main ruleset
@@ -111,6 +147,8 @@ jobs:
       contents: read
       pull-requests: read
     uses: ./.github/workflows/hygiene.yml
+    with:
+      scan_pr_text: false
 
   # The composite action actions/range-scan run on this repo's own commits
   # (report only). It proves the action live; no ruleset requires it.
@@ -135,17 +173,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/hidden_code.yml
 
-  # PR title and body text on pull requests (opened, edited, synchronize,
-  # reopened). The issue, comment and daily sweeps stay in pr_text_self.yml.
-  pr_text:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: ./.github/workflows/pr_text.yml
-
   # The weekly and manual run stays in codeql_self.yml.
   codeql:
     needs: select
@@ -155,9 +182,10 @@ jobs:
       security-events: write
     uses: ./.github/workflows/codeql.yml
 
-  # The Validator pass is measured on merges into main only. A card pull
-  # request into release/** skips this job, so no check reports a wait or
-  # a miss there.
+  # The shared Validator gate, kept so this repo calls it the way a caller
+  # does. It is not in this repo's plan (ci/gate.toml): si4ai/.github PRs
+  # into main merge on green CI with no Validator Pass, so the job is
+  # skipped and ci_gate expects it skipped.
   validator:
     needs: select
     if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')
@@ -166,6 +194,35 @@ jobs:
       pull-requests: read
       statuses: read
     uses: ./.github/workflows/validator.yml
+
+  # Permanent Layer 2 live runner fixture: exercises ./.github/workflows/ci-core.yml
+  # on Linux (Python 3.10) and Windows (on PR/merge_group/push into main) so every
+  # future CI change is proven live before any product repo pins it.
+  core_fixture:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'core_fixture')
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      statuses: read
+      security-events: write
+    uses: ./.github/workflows/ci-core.yml
+    with:
+      check_drift: false
+      run_windows: true
+      python_versions: '["3.10"]'
+      gate_config: ci/core-fixture-gate.toml
+      pytest_args: tests/test_ci_core_fixture.py
+      install_extra: ""
+      # Live pack coverage: core_fixture / pack builds tests/fixtures/pack_repo
+      # and runs tools/check_pack.py (strict) on every fixture run.
+      dist_name: si4ai-pack-fixture
+      pack_fixture: true
+      pack_strict: true
+    secrets:
+      PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
 
   # Red unless select succeeded, every planned job is success and every
   # other job is skipped (tools/gate_plan.py judge). Runs on cancel too, so
@@ -178,14 +235,15 @@ jobs:
       - hygiene
       - role_trailer
       - hidden_code
-      - pr_text
       - codeql
       - validator
+      - core_fixture
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,3 +253,9 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           PLAN: ${{ needs.select.outputs.plan }}
         run: python3 tools/gate_plan.py judge
+      - name: Check PR text
+        if: always() && !cancelled() && github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+        run: python3 tools/check_pr_text.py current --hygiene report

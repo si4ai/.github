@@ -1,0 +1,27 @@
+{
+  "run": {
+    "id": 53004061976,
+    "name": "ci",
+    "path": ".github/workflows/ci.yml",
+    "head_branch": "gh-readonly-queue/release/0.3.0/pr-115-d684840a645ecd45f93543bec16073af58ecd90b",
+    "head_sha": "40679162bdc19b0c98fb28798cdb703b3b57aac2",
+    "status": "completed",
+    "conclusion": "failure",
+    "run_attempt": 1
+  },
+  "jobs": [
+    {
+      "id": 164119486480,
+      "name": "ci_gate",
+      "status": "completed",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Judge the plan",
+          "conclusion": "failure"
+        }
+      ],
+      "log": "2026-12-31T16:57:45.0000000Z ##[group]Run tests\n2026-12-31T16:57:45.0000000Z python -m pytest\n2026-12-31T16:57:45.0000000Z ##[endgroup]\n2026-12-31T16:57:45.0000000Z ##[error]protocol_conformance is skipped, expected success\n2026-12-31T16:57:45.0000000Z ##[error]protocol_conformance: no passing run with its fingerprint is the newest result\n2026-12-31T16:57:45.0000000Z ##[error]Process completed with exit code 1.\n2026-12-31T16:57:45.0000000Z Post job cleanup.\n"
+    }
+  ]
+}

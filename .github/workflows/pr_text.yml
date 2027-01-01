@@ -22,6 +22,12 @@ name: pr_text
 
 on:
   workflow_call:
+    inputs:
+      hygiene_mode:
+        description: "additional check_hygiene rules on PR title and body: off (legacy), report, or strict"
+        type: string
+        required: false
+        default: "off"
 
 permissions:
   contents: read
@@ -33,6 +39,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     steps:
       # The caller: default branch for comment events, the PR merge commit
       # for PR events. Full history so the docs-only exemption can diff.
@@ -49,7 +56,10 @@ jobs:
           persist-credentials: false
           sparse-checkout: tools
       - run: mv .si4ai-github/tools .si4ai-tools
-      - run: python3 .si4ai-tools/check_pr_text.py event
+      - env:
+          HYGIENE_MODE: ${{ inputs.hygiene_mode || 'off' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .si4ai-tools/check_pr_text.py event --hygiene "$HYGIENE_MODE"
 
   sweep:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -73,4 +83,20 @@ jobs:
       - run: mv .si4ai-github/tools .si4ai-tools
       - env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .si4ai-tools/check_pr_text.py sweep
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            python3 .si4ai-tools/check_pr_text.py sweep --state open --since-hours 48
+          else
+            python3 .si4ai-tools/check_pr_text.py sweep
+          fi
+      - name: surface scheduled sweep failure
+        if: failure() && github.event_name == 'schedule'
+        run: |
+          echo "::error::scheduled pr_text sweep failed on ${GITHUB_REPOSITORY}; inspect the log above and edit the flagged open PR/issue/comment."
+          {
+            echo "### scheduled pr_text sweep failed"
+            echo ""
+            echo "A scheduled hygiene sweep failed on `${GITHUB_REPOSITORY}`."
+            echo "inspect the step log above and clean up the flagged open PR, issue, review, or recent comment."
+          } >> "${GITHUB_STEP_SUMMARY}"

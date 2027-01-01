@@ -1,7 +1,8 @@
 # This repo's own hygiene settings, read by tools/check_hygiene.py when
 # ci.yml calls hygiene.yml here. File-scan allow lists stay per repo:
 # check_hygiene reads only words_file and words below. The shared
-# tools/common_allow.txt list is for check_pack and pr_text only.
+# tools/common_allow.txt entries marked check_hygiene also apply here;
+# its other word entries are for check_pack and pr_text only.
 roles = ["auditor", "builder", "validator", "desk", "gardener"]
 words_file = "ci/hygiene_words.txt"
 # Ordinary words this repo's prose uses title-cased, on top of words_file.

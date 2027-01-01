@@ -1,0 +1,12 @@
+{
+  "name": "si4ai OS pytest",
+  "description": "daily off-peak and manual non-blocking pytest on windows, macOS, and linux ARM64 via si4ai/.github.",
+  "iconName": "python",
+  "categories": [
+    "python",
+    "CI"
+  ],
+  "filePatterns": [
+    "pyproject.toml$"
+  ]
+}

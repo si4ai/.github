@@ -1,0 +1,36 @@
+# separate PR text check. Copy to .github/workflows/pr_text.yml and replace
+# <PINNED_SHA> with the same sha as ci.yml. Title and body edits check only
+# text and never cancel or restart code CI.
+# The merge-queue ci_gate checks the latest text again before merging.
+# Require "pr_text / event" in branch rulesets to block bad text before a PR
+# enters the merge queue. This workflow supports merge_group.
+name: pr_text
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  merge_group:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-text-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' && github.event_name != 'schedule' }}
+
+jobs:
+  pr_text:
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/pr_text.yml@<PINNED_SHA>
+    with:
+      hygiene_mode: strict

@@ -1,8 +1,12 @@
 """PR and issue text hygiene (card #723).
 
 Usage:
-  python tools/check_pr_text.py event        # the text of the triggering event
-  python tools/check_pr_text.py sweep        # every PR and issue title, body, comment, review
+  python tools/check_pr_text.py event [--hygiene off|report|strict]
+                                            # the text of the triggering event
+  python tools/check_pr_text.py current [--hygiene off|report|strict]
+                                            # the latest text, for the merge-queue gate
+  python tools/check_pr_text.py sweep [--state open|all] [--since-hours N]
+                                            # PR and issue titles, bodies, comments, reviews
   python tools/check_pr_text.py file PATH... # local text files (a body before posting)
 
 GitHub keeps every revision of a PR or issue body in its edit history, so a
@@ -31,6 +35,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -199,10 +204,22 @@ def _all(url: str, token: str) -> list:
     return out
 
 
-def sweep_texts(repo: str, token: str) -> list[tuple[str, str]]:
+def _since_iso(hours: float) -> str:
+    dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sweep_texts(
+    repo: str,
+    token: str,
+    *,
+    state: str = "all",
+    since: str = "",
+) -> list[tuple[str, str]]:
     base = f"{API}/repos/{repo}"
+    since_q = f"&since={since}" if since else ""
     texts: list[tuple[str, str]] = []
-    for it in _all(f"{base}/issues?state=all&per_page=100", token):
+    for it in _all(f"{base}/issues?state={state}&per_page=100{since_q}", token):
         what = "PR" if "pull_request" in it else "issue"
         bot = _author_is_bot(it)
         texts += [
@@ -211,11 +228,13 @@ def sweep_texts(repo: str, token: str) -> list[tuple[str, str]]:
         ]
         if what == "PR":  # review bodies: no workflow runs on a review event (#823, F122)
             for rv in _all(f"{base}/pulls/{it['number']}/reviews?per_page=100", token):
+                if since and (rv.get("submitted_at") or "") < since:
+                    continue
                 texts.append((f"PR #{it['number']} review {rv['id']}", rv.get("body") or ""))
-    for c in _all(f"{base}/issues/comments?per_page=100", token):
+    for c in _all(f"{base}/issues/comments?per_page=100{since_q}", token):
         n = (c.get("issue_url") or "").rsplit("/", 1)[-1]
         texts.append((f"#{n} comment {c['id']}", c.get("body") or ""))
-    for c in _all(f"{base}/pulls/comments?per_page=100", token):
+    for c in _all(f"{base}/pulls/comments?per_page=100{since_q}", token):
         n = (c.get("pull_request_url") or "").rsplit("/", 1)[-1]
         texts.append((f"#{n} review comment {c['id']}", c.get("body") or ""))
     return texts
@@ -276,24 +295,134 @@ def changelog_hint(
     return CHANGELOG_HINT
 
 
+QUEUE_REF_RE = re.compile(r"(?:refs/heads/)?gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]{40}")
+
+
+def _fetch_pr(repo: str, number: int, token: str) -> dict:
+    req = urllib.request.Request(
+        f"{API}/repos/{repo}/pulls/{number}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            **({"Authorization": f"Bearer {token}"} if token else {}),
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as r:  # noqa: S310 (fixed https API base)
+        pr = json.loads(r.read().decode("utf-8"))
+    if not isinstance(pr, dict) or pr.get("number") != number:
+        raise ValueError("pull request response does not match")
+    return pr
+
+
+def current_pr_event(name: str, event: dict) -> dict:
+    """Read the latest title and body of the pull request or queued pull request."""
+    if name == "pull_request":
+        number = (event.get("pull_request") or {}).get("number")
+    elif name == "merge_group":
+        ref = str((event.get("merge_group") or {}).get("head_ref") or "")
+        m = QUEUE_REF_RE.fullmatch(ref)
+        number = int(m.group(1)) if m else None
+    else:
+        raise ValueError("event has no pull request")
+    if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        raise ValueError("no pull request number")
+    pr = _fetch_pr(os.environ["GITHUB_REPOSITORY"], number, os.environ.get("GITHUB_TOKEN", ""))
+    return {"pull_request": pr}
+
+
+def additional_hygiene(pr: dict, root: Path | None = None) -> list[str]:
+    """The PR title/body rules previously applied by the hygiene workflow."""
+    root = root or cp.mill_root()
+    cfg = ch.load_hygiene_config(root)
+    allow, vocab = ch._word_sets(root, cfg)
+    n = pr.get("number")
+    out: list[str] = []
+    for field in ("title", "body"):
+        text = str(pr.get(field) or "")
+        if field == "body":
+            text = text.replace("\r\n", "\n")
+        for f in ch._scan_text(f"PR #{n} {field}", text, allow, vocab, title=field == "title"):
+            if field == "body" and ch.event_is_dependabot(pr) and f.kind == ch._NAME_KIND:
+                continue
+            out.append(f"{f.where}: {f.kind}")
+    return out
+
+
+def hygiene_findings(name: str, event: dict, mode: str, fails: list[str]) -> list[str]:
+    if mode == "off":
+        return fails
+    if name == "merge_group":
+        name = "pull_request"
+    if name != "pull_request":
+        return fails
+    pr = event.get("pull_request") or {}
+    extra = additional_hygiene(pr)
+    unique = list(dict.fromkeys(extra))
+    if mode == "report":
+        for f in unique:
+            if f not in fails:
+                print(f"pr-text hygiene report: {f}")
+        return fails
+    return list(dict.fromkeys([*fails, *unique]))
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ("event", "sweep", "file") or (argv[0] == "file" and len(argv) < 2):
+    mode = "off"
+    if len(argv) > 1 and argv[0] in ("event", "current") and "--hygiene" in argv:
+        if len(argv) != 3 or argv[1] != "--hygiene" or argv[2] not in ("off", "report", "strict"):
+            print(__doc__.strip())
+            return 2
+        mode = argv[2]
+        argv = argv[:1]
+    if not argv or argv[0] not in ("event", "current", "sweep", "file") or (argv[0] == "file" and len(argv) < 2):
         print(__doc__.strip())
         return 2
     try:
-        if argv[0] == "event":
+        event = {}
+        name = ""
+        if argv[0] in ("event", "current"):
             name = os.environ["GITHUB_EVENT_NAME"]
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+            if argv[0] == "current" or name == "merge_group":
+                event = current_pr_event(name, event)
+                name = "pull_request"
             texts = event_texts(name, event)
         elif argv[0] == "sweep":
-            texts = sweep_texts(os.environ["GITHUB_REPOSITORY"], os.environ.get("GITHUB_TOKEN", ""))
+            state = "all"
+            since = ""
+            i = 1
+            while i < len(argv):
+                if argv[i] == "--state" and i + 1 < len(argv) and argv[i + 1] in ("open", "all"):
+                    state = argv[i + 1]
+                    i += 2
+                elif argv[i] == "--since-hours" and i + 1 < len(argv):
+                    hours = float(argv[i + 1])
+                    if hours <= 0:
+                        raise ValueError("--since-hours must be positive")
+                    since = _since_iso(hours)
+                    i += 2
+                else:
+                    print(__doc__.strip())
+                    return 2
+            texts = sweep_texts(
+                os.environ["GITHUB_REPOSITORY"],
+                os.environ.get("GITHUB_TOKEN", ""),
+                state=state,
+                since=since,
+            )
         else:
             texts = [(p, Path(p).read_text(encoding="utf-8", errors="replace")) for p in argv[1:]]
     except (KeyError, OSError, ValueError, urllib.error.URLError) as exc:
         print(f"pr-text ERROR: the {argv[0]} scan could not run ({type(exc).__name__}); failing closed", file=sys.stderr)
         return 1
     fails = scan(texts)
+    if mode != "off":
+        try:
+            fails = hygiene_findings(name, event, mode, fails)
+        except (KeyError, OSError, ValueError) as exc:
+            print(f"pr-text ERROR: the {argv[0]} scan could not run ({type(exc).__name__}); failing closed", file=sys.stderr)
+            return 1
     if bot_name_token_skipped(texts):
         print(BOT_NAME_TOKEN_SKIP)
     if argv[0] == "event" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":

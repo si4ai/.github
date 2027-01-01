@@ -59,24 +59,28 @@ class GateWorkflow(unittest.TestCase):
         self.assertLessEqual(named, set(self.jobs))
 
     def test_called_workflow_jobs_run_only_when_planned(self) -> None:
-        for name in ("hidden_code", "pr_text", "codeql", "validator"):
+        for name in ("hidden_code", "codeql", "validator"):
             self.assertIn(f"if: contains(fromJSON(needs.select.outputs.plan || '[]'), '{name}')", self.jobs[name])
             self.assertIn("needs: select", self.jobs[name])
 
-    def test_pull_request_types_include_edited(self) -> None:
+    def test_pull_request_edits_run_only_separate_text_check(self) -> None:
         text = (WF / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("types: [opened, edited, synchronize, reopened]", text)
+        self.assertIn("types: [opened, synchronize, reopened]", text)
+        separate = (WF / "pr_text_pr.yml").read_text(encoding="utf-8")
+        self.assertIn("types: [opened, synchronize, reopened, edited, ready_for_review]", separate)
 
     def test_plans(self) -> None:
         card = gp.plan({}, PR, CFG)
-        self.assertEqual(card, ["codeql", "hidden_code", "hygiene", "pr_text", "role_trailer"])
+        self.assertEqual(card, ["codeql", "core_fixture", "hidden_code", "hygiene", "role_trailer"])
         main = gp.plan({"fixtures": "true"}, dict(PR, PR_BASE_REF="main"), CFG)
-        for job in ("fixtures", "fixtures_windows", "validator", "pr_text"):
+        for job in ("fixtures", "fixtures_windows"):
             self.assertIn(job, main)
+        # si4ai/.github merges into main on green CI, with no Validator Pass.
+        self.assertNotIn("validator", main)
         queue = gp.plan({}, {"EVENT_NAME": "merge_group", "MQ_BASE_REF": "refs/heads/main"}, CFG)
-        self.assertEqual(queue, ["codeql", "fixtures_windows", "hidden_code", "hygiene", "role_trailer", "validator"])
+        self.assertEqual(queue, ["codeql", "core_fixture", "fixtures_windows", "hidden_code", "hygiene", "role_trailer"])
         push = gp.plan({}, {"EVENT_NAME": "push"}, CFG)
-        self.assertEqual(push, ["codeql", "hidden_code", "hygiene", "role_trailer"])
+        self.assertEqual(push, ["codeql", "core_fixture", "hidden_code", "hygiene", "role_trailer"])
 
     def test_green_only_when_results_match_the_plan(self) -> None:
         planned = gp.plan({"fixtures": "true"}, PR, CFG)

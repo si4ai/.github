@@ -52,3 +52,29 @@ The check is then named `validator / validator_pass`. Require either
 it or the `validator` status in the main ruleset so the merge queue
 enforces the verdict; which one is a ruleset decision for the human. The
 validator app must be installed on the repo to post its status.
+
+## Verdict comment
+
+Alongside posting the `validator` commit status on each PR Pass or
+Fail, the validator posts a short, public-safe verdict evidence summary
+comment on the PR.
+
+- **Fixed schema.** The comment is a compact 4-line summary: the
+  verdict, the exact head sha, a summary of CI, targeted tests, mutants
+  and hygiene, and warnings or deficiencies (or `none`).
+- **One comment per reviewed head sha.** Earlier shas are not
+  overwritten, so a Fail, a push and a later Pass stay intact as
+  history.
+- **Status links to the comment.** The validator posts the PR comment
+  first, then passes its `html_url` as `target_url` on the `validator`
+  commit status for that exact head sha.
+- **Public-safe pre-post hygiene gate.** The posting script checks the
+  comment before posting and blocks personal names, `/workspace` paths,
+  hostnames, IPs, emails, secrets, and internal mill letter or card IDs
+  (`letter #N`, `mail #N`, card IDs).
+- **Merge gate unchanged.** The `validator` commit status remains the
+  sole machine-enforced merge gate. The PR comment is durable evidence,
+  not a separate gate.
+
+Gardener's informational remeasure comment on release, fold and bump
+PRs is described in [release-flow.md](release-flow.md#gardener-pr-remeasure-comment).

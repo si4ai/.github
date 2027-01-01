@@ -8,7 +8,7 @@ si4ai repo. Repos call these workflows; they do not copy them.
 | Path | What it is |
 | --- | --- |
 | `.github/workflows/pr_text.yml` | Reusable PR and issue text scan (title, body, comments on post and edit; daily sweep). Fails on a hit. |
-| `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and the PR title and body. Report only unless `strict: true`. |
+| `.github/workflows/hygiene.yml` | Reusable hygiene report on the commit range and, unless `scan_pr_text: false`, the PR title and body. Report only unless `strict: true`. |
 | `.github/workflows/validator_carry.yml` | Reusable check `validator_carry`: carries the Validator App's Pass to a commit with the same tree on the same pull request. See `docs/validator-carry.md`. |
 | `.github/workflows/release_pass_gate.yml` | Reusable gate before the PyPI publish: fails unless a Validator Pass covers the tagged commit, on that sha or on an ancestor with only changelog files and release version swaps changed. See `docs/release-pass-gate.md`. |
 | `.github/workflows/release_queue.yml` | Reusable per-release merge-queue ruleset: creates `merge queue release/X` when a release branch is created, deletes it after the release folds into main. Needs a GitHub App token (see `docs/release-queue.md`). |
@@ -90,8 +90,8 @@ shared list for check_pack (and so pr_text), read through
 `DESK_WORD_ALLOWLIST`) passes mid-line in pack and PR text;
 `[line_start]` (the old `tools/hygiene_words.txt`) passes only at a line
 or sentence start, a heading or a title; `[address]` holds exact product
-versions shaped like an IP. File scans (`check_hygiene`) do not read this
-list: each repo keeps its own word file (`words_file` in
+versions shaped like an IP. File scans (`check_hygiene`) read only entries marked `# check_hygiene`
+from this list, plus each repo's own word file (`words_file` in
 `ci/hygiene.toml`, plus `words`). Add a word to the common list only
 when more than one repo needs it in pack or PR text.
 
@@ -151,13 +151,26 @@ and merge_group triggers:
     #   strict: true   # fail on any finding; default false is report only
 ```
 
+For a caller based on `workflow-templates/ci.yml`, copy
+`workflow-templates/pr_text.yml` and `workflow-templates/pytest-os.yml`
+in the same change, using the same pin. Every existing and future product
+repo needs all three workflows; the daily off-peak workflow runs macOS and
+Linux ARM64 outside `ci_gate`, and `tools/check_drift.py` enforces the full stack. That CI template runs
+`gate_plan.py plan --separate-pr-text` and passes `scan_pr_text: false` to
+hygiene; the separate workflow passes `hygiene_mode: strict` to pr_text,
+which reports one result using both rule sets. Its merge-queue
+`ci_gate` checks the latest PR text and fails closed on API errors.
+Add `pr_text / event` to the required checks after installing that workflow
+to block a PR with failing text before it enters the merge queue. Existing
+callers keep their previous behavior until they migrate.
+
 What each check reads from the caller:
 
 - pr_text: the shared `tools/common_allow.txt`, the caller's word file,
   plus every lower-case word in the caller's tree, as in the-mill.
 - hygiene: the caller's optional `ci/hygiene.toml` (roles, words_file,
-  words) and that words file only. The shared `tools/common_allow.txt`
-  list is not applied to file scans. Optional keys `exclude`,
+  words) and that words file, plus the technical entries marked
+  `# check_hygiene` in the shared `tools/common_allow.txt`. Optional keys `exclude`,
   `marks_allowed`, `deny_list`, `selftest_fixture` and `addresses` support a
   whole-tree scan (`--tree`), typographic marks under a prefix, an
   optional deny-list file, exact product-version or test addresses, and `--selftest` against a planted fixture
@@ -184,7 +197,9 @@ model):
 - Merge queue: merge method MERGE (merge commits are the default),
   grouping ALLGREEN, build up to 5, merge 1 to 5, no wait, 60 minute
   check timeout.
-- Do not make `pr_text` required: it does not run in the merge queue.
+- Do not make the legacy `pr_text` workflow required: it does not run in the
+  merge queue. The separate workflow from `workflow-templates/pr_text.yml`
+  does run there, and its check is `pr_text / event`.
   `hygiene_report` is required only if the caller sets `strict: true`.
 
 The validator measures each PR and merges through the queue. Builder
@@ -201,6 +216,45 @@ Each repo keeps its own release flow for now:
 The Python build, tag and PyPI release moves here only when a third repo
 needs it. Non-Python repos will not call it.
 
+## Classifiers
+
+`hygiene_personal_names` (v0001) is a **shadow-only, opt-in** classifier for
+mid-line title-case name tokens. It runs only inside a local
+`tools/check_hygiene.py` invocation when shadow logging is enabled, using the
+standard library in `tools/hygiene_shadow.py`. CI workflows, git hooks and
+default local runs do not enable it. This repository uses no classifier live.
+The classifier test fixture under `tests/fixtures/hygiene_shadow/` exists only
+for parity tests.
+
+```sh
+python3 tools/check_hygiene.py --root . --tree --shadow-log ../hygiene-shadow.jsonl
+python3 tools/check_hygiene.py --root . --tree --shadow-log ../hygiene-shadow.jsonl --shadow-model ../hygiene_personal_names/v0001
+```
+
+- `--shadow-log PATH` or `HYGIENE_SHADOW_LOG`: append redacted JSONL records.
+  Off by default. A command-line flag overrides its environment variable.
+- `--shadow-model PATH` or `HYGIENE_SHADOW_MODEL`: optional artifact directory
+  containing `manifest.json`, `head.json`, `calibrator.json` and `profiles.json`.
+  Without a model, records are still written and the classifier fields are null.
+  The scorer supports the 23 signals of cycle 1 and the 28 signals of cycle 4.
+- `--shadow-cycle-id ID` or `HYGIENE_SHADOW_CYCLE_ID`: optional value for the
+  `cycle_id` field, which is separate from `hc_artifact_version`. Otherwise
+  `cycle_id` comes from the model metadata or its declared signals, such as
+  `cycle_1` or `cycle_4`, and is empty when unknown or unscored.
+
+Records are local and must not be committed or uploaded. Use a path outside the
+repository, under its `.git` directory, or in an ignored file. A scanned file,
+commit message or pull-request field that trips a hard rule (secrets, emails,
+home paths, addresses or the deny list) produces no shadow records. Shadow
+errors never change hygiene findings or the exit code. The static allow list
+and the static heuristic remain the active check across all history.
+
+The precision profile is precision-biased: it flags technical words less often,
+at the cost of missing some personal names. On its first locked test it raised
+precision from 0.389 to 0.760 while recall dropped from 1.000 to 0.911. Those
+positive examples were synthetic, so shadow data is collected before any
+decision to replace the static heuristic.
+
 ## Shared checks, one page each
 
 Each has its own page under `docs/`:
@@ -210,6 +264,43 @@ Each has its own page under `docs/`:
 - `docs/codeql.md`: CodeQL code scanning.
 - `docs/dependabot.md`: the Dependabot template and how a repo adopts it.
 - `docs/release-queue.md`: the per-release merge queue ruleset, its app token, and how a repo adopts it.
+- `docs/github-helpers.md`: compact GitHub helpers `si4ai ci wait`, `si4ai pr status`, and `si4ai ci bump-pin`.
 
 Test suites, readme ledger and claims, RCO pack checks and the-mill SQL
 tests stay in each repo.
+
+## si4ai CLI (card 1652)
+
+`si4ai` runs the shared release and validator scripts from any directory,
+with their sibling modules, so no script has to be copied alone.
+Install it editably from a checkout of this repo:
+
+```sh
+python -m pip install -e <si4ai/.github checkout>
+si4ai ship --help                 # tools/release_ship.py
+si4ai validate preflight --help   # tools/validator_preflight.py
+si4ai validate post --help        # tools/validator_post.py
+si4ai ci triage --help            # tools/ci_triage.py
+si4ai ci wait --help              # tools/gh_helper.py
+si4ai pr status --help            # tools/gh_helper.py
+si4ai ci bump-pin --help          # tools/gh_helper.py
+```
+
+v1 has four verbs, `ship`, `validate`, `ci` and `pr` (`test` waits for v2).
+Each verb passes its arguments to the wrapped script unchanged.
+
+- Token: when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, `si4ai` mints
+  `GH_TOKEN` once with the desk token helper. The helper is
+  `GH_APP_TOKEN_SCRIPT` when set, else `mill-git/gh-app-token.sh` under
+  `XDG_CONFIG_HOME` (default `~/.config`). The desk role comes from
+  `SI4AI_GH_APP_ROLE`, else from a git `user.name` of the form
+  `si4ai-<role>[bot]`. A missing helper, role or token stops the command
+  with exit 2 and a message that names the fix. `--help` needs no token.
+- tw: outside tw, `si4ai` runs the script as `tw -- python <script> ...`,
+  so the tw output cap stays on. Inside a tw run (`MILL_TW_WATCH` set) it
+  runs the script directly, so tw is never wrapped twice. If tw is not on
+  PATH outside tw, the command stops with exit 2. `--help` does not use tw.
+- Receipt: after each verb, `si4ai` writes one line to stderr:
+  `tool=<ship|validate> version=<cli version> head_sha=<sha>`. `head_sha`
+  is HEAD of the git checkout in the working directory, else HEAD of the
+  si4ai/.github checkout, else `none`. The line holds nothing else.

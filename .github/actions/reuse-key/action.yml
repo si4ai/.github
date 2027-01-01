@@ -3,7 +3,7 @@
 # setup-python, then name a following step with the key so the jobs API shows it:
 #   - id: reuse_key
 #     uses: si4ai/.github/.github/actions/reuse-key@<sha>
-#     with: { job: pytest_sql_run }
+#     with: { job: pytest, input-hash: true, scope-mode: selected }
 #   - name: ${{ steps.reuse_key.outputs.key }}
 #     run: "true"
 name: reuse-key
@@ -18,6 +18,12 @@ inputs:
   lock-glob:
     description: Glob of the lock or constraints files the job installs from.
     default: tools/ci-lock/*.txt
+  input-hash:
+    description: Use v2 per-job input hashing (job, input_hash, os, py_version, scope_mode).
+    default: "false"
+  scope-mode:
+    description: Scope mode for v2 keys (selected, full, or mapped).
+    default: selected
 outputs:
   key:
     description: The key, or empty when a part of it is unknown.
@@ -28,10 +34,13 @@ runs:
     - id: key
       shell: bash
       env:
+        EVENT_NAME: ${{ github.event_name }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         REUSE_JOB: ${{ inputs.job }}
         REUSE_WORKFLOW: ${{ inputs.workflow }}
         REUSE_LOCK_GLOB: ${{ inputs.lock-glob }}
+        REUSE_INPUT_HASH: ${{ inputs.input-hash }}
+        REUSE_SCOPE_MODE: ${{ inputs.scope-mode }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         python "$ACTION_PATH/../../../tools/reuse_pass.py" --key "$REUSE_JOB" \
