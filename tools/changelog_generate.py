@@ -77,13 +77,19 @@ VERSION_TOKEN_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[a-zA-Z0-9._-]*)?)\b")
 
 SKIP_SCAN_DIRS = {
     ".git",
+    ".hc",
+    ".rco",
     ".venv",
     "venv",
     "node_modules",
     "__pycache__",
+    "artifacts",
     "dist",
     "build",
     "tests",
+    "test",
+    "fixtures",
+    "fixture",
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
@@ -462,38 +468,54 @@ def detect_tool_version(cmd: list[str], dist_name: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _skip_manifest_dir(name: str) -> bool:
+    return name in SKIP_SCAN_DIRS or name.startswith(".") or name.endswith(".egg-info")
+
+
 def scan_repo_classifier_manifests(repo_dir: Path) -> list[dict[str, str]]:
+    """discover classifier manifests only in src/ and repo-root python packages."""
     found: list[dict[str, str]] = []
     if not repo_dir.is_dir():
         return found
-    for root, dirs, files in os.walk(repo_dir):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_SCAN_DIRS)
-        for fname in sorted(files):
-            lower = fname.lower()
-            if not (lower.endswith(".json") and "manifest" in lower):
-                continue
-            fpath = Path(root) / fname
-            try:
-                raw_bytes = fpath.read_bytes()
-                data = json.loads(raw_bytes.decode("utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            if not (MANIFEST_MARKER_KEYS & set(data.keys())):
-                continue
-            sha = data.get("manifest_sha256")
-            if not isinstance(sha, str) or not sha.strip():
-                sha = hashlib.sha256(raw_bytes).hexdigest()
-            entry = _normalize_classifier_entry(
-                {
-                    "name": data.get("classifier") or data.get("pack") or data.get("name"),
-                    "artifact_id": data.get("artifact_id") or data.get("bundle_id") or data.get("version"),
-                    "manifest_sha256": sha,
-                    "mode": data.get("mode") or data.get("classifier_mode"),
-                }
-            )
-            found.append(entry)
+    try:
+        roots = sorted(
+            p for p in repo_dir.iterdir()
+            if p.is_dir()
+            and not p.is_symlink()
+            and not _skip_manifest_dir(p.name)
+            and (p.name == "src" or (p / "__init__.py").is_file())
+        )
+    except OSError:
+        return found
+    for scan_root in roots:
+        for root, dirs, files in os.walk(scan_root):
+            dirs[:] = sorted(d for d in dirs if not _skip_manifest_dir(d))
+            for fname in sorted(files):
+                lower = fname.lower()
+                if not (lower.endswith(".json") and "manifest" in lower):
+                    continue
+                fpath = Path(root) / fname
+                try:
+                    raw_bytes = fpath.read_bytes()
+                    data = json.loads(raw_bytes.decode("utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if not (MANIFEST_MARKER_KEYS & set(data.keys())):
+                    continue
+                sha = data.get("manifest_sha256")
+                if not isinstance(sha, str) or not sha.strip():
+                    sha = hashlib.sha256(raw_bytes).hexdigest()
+                entry = _normalize_classifier_entry(
+                    {
+                        "name": data.get("classifier") or data.get("pack") or data.get("name"),
+                        "artifact_id": data.get("artifact_id") or data.get("bundle_id") or data.get("version"),
+                        "manifest_sha256": sha,
+                        "mode": data.get("mode") or data.get("classifier_mode"),
+                    }
+                )
+                found.append(entry)
     return found
 
 
@@ -725,6 +747,239 @@ def merge_changelog_text(
     return f"{text.rstrip()}\n\n{section_block}\n"
 
 
+PROVENANCE_LABELS = (
+    "rco security scan",
+    "scan classifiers",
+    "hc / hc-runtime",
+    "shipped classifier bundles",
+)
+
+
+def _visible_lines(lines: list[str]) -> list[str]:
+    """exclude fenced examples and html comments from provenance checks."""
+    out: list[str] = []
+    fence = ""
+    comment = False
+    for line in lines:
+        if fence:
+            m = re.match(r"^ {0,3}(`{3,}|~{3,})\s*$", line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = ""
+            continue
+        if comment:
+            if "-->" in line:
+                comment = False
+            continue
+        m = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if m:
+            fence = m.group(1)
+            continue
+        if re.match(r"^\s*<!--", line):
+            comment = "-->" not in line
+            continue
+        out.append(line)
+    return out
+
+
+def _provenance_block(section: list[str]) -> list[str] | None:
+    visible = _visible_lines(section)
+    for i, line in enumerate(visible):
+        if SECURITY_PROVENANCE_H3_RE.match(line.strip()):
+            block: list[str] = []
+            for following in visible[i + 1:]:
+                if re.match(r"^#{1,3}\s", following):
+                    break
+                block.append(following)
+            return block
+    return None
+
+
+def _provenance_fields(block: list[str] | None) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in block or []:
+        for label in PROVENANCE_LABELS:
+            prefix = f"- **{label}:**"
+            if line.startswith(prefix):
+                value = line[len(prefix):].strip()
+                if value:
+                    fields[label] = value
+    return fields
+
+
+def _has_complete_provenance(section: list[str]) -> bool:
+    fields = _provenance_fields(_provenance_block(section))
+    return all(label in fields for label in PROVENANCE_LABELS)
+
+
+def _existing_version_section(existing: str | None, version: str) -> list[str]:
+    if not existing:
+        return []
+    lines = existing.replace("\r\n", "\n").splitlines()
+    ver_re = re.compile(rf"^##\s+v?{re.escape(normalize_version(version))}(?:\s|$)", re.IGNORECASE)
+    for start, end, heading in _find_h2_spans(lines):
+        if ver_re.match(heading):
+            return lines[start:end]
+    return []
+
+
+def _parse_classifier_list(text: str) -> list[dict[str, str]]:
+    if text == "none":
+        return []
+    q = re.escape(BT)
+    item = (
+        q + "(.*?)" + q
+        + r" \(id=" + q + "(.*?)" + q
+        + ", manifest_sha256=" + q + "(.*?)" + q
+        + ", mode=" + q + "(.*?)" + q + r"\)"
+    )
+    pattern = re.compile("(?:" + item + r")(?:; |\Z)")
+    out: list[dict[str, str]] = []
+    pos = 0
+    while pos < len(text):
+        m = pattern.match(text, pos)
+        if not m or m.end() == pos:
+            raise ValueError("cannot parse an existing classifier list")
+        out.append({
+            "name": m.group(1),
+            "artifact_id": m.group(2),
+            "manifest_sha256": m.group(3),
+            "mode": m.group(4),
+        })
+        pos = m.end()
+    if not out:
+        raise ValueError("cannot parse an existing classifier list")
+    return out
+
+
+def parse_existing_provenance(section: list[str]) -> dict[str, Any] | None:
+    block = _provenance_block(section)
+    if block is None:
+        return None
+    fields = _provenance_fields(block)
+    try:
+        if not all(label in fields for label in PROVENANCE_LABELS):
+            raise ValueError("incomplete provenance")
+        q = re.escape(BT)
+        scan = re.fullmatch(
+            "version " + q + "(.*?)" + q + "; outcome " + q + "(.*?)" + q + r" \((.*)\)",
+            fields["rco security scan"],
+        )
+        hc = re.fullmatch(
+            "version " + q + "(.*?)" + q + "; verification " + q + "(.*)" + q,
+            fields["hc / hc-runtime"],
+        )
+        if not scan or not hc:
+            raise ValueError("unrecognized provenance")
+        detail = scan.group(3)
+        counts: dict[str, int | None] = {k: None for k in ("total", "critical", "high", "medium", "low")}
+        scanned: int | None = None
+        if detail != f"findings: {NOT_RECORDED}":
+            parts = detail.split("; scanned=")
+            if len(parts) > 2:
+                raise ValueError("unrecognized scan counts")
+            for part in parts[0].split(", "):
+                key, sep, value = part.partition("=")
+                if not sep or key not in counts:
+                    raise ValueError("unrecognized scan counts")
+                counts[key] = None if value == NOT_RECORDED else int(value)
+            if len(parts) == 2:
+                scanned = int(parts[1])
+        hc_version = NOT_RECORDED
+        runtime_version = NOT_RECORDED
+        versions = hc.group(1)
+        if versions != NOT_RECORDED:
+            if versions.startswith("hc-runtime "):
+                runtime_version = versions[len("hc-runtime "):]
+            elif ", hc-runtime " in versions and versions.startswith("hc "):
+                hc_version, runtime_version = versions[3:].split(", hc-runtime ", 1)
+            elif versions.startswith("hc "):
+                hc_version = versions[3:]
+            else:
+                raise ValueError("unrecognized hc version")
+        return {
+            "rco_scan": {
+                "rco_version": scan.group(1),
+                "outcome": scan.group(2),
+                "counts": counts,
+                "scanned_files": scanned,
+                "classifiers": _parse_classifier_list(fields["scan classifiers"]),
+            },
+            "hc": {
+                "version": hc_version,
+                "runtime_version": runtime_version,
+                "verification": hc.group(2),
+                "bundles": _parse_classifier_list(fields["shipped classifier bundles"]),
+            },
+        }
+    except ValueError as exc:
+        raise ValueError(
+            "existing security & provenance block is incomplete or unrecognized; "
+            "fix that block or remove it before regenerating this version"
+        ) from exc
+
+
+def update_existing_provenance(
+    repo_dir: Path,
+    previous: dict[str, Any],
+    *,
+    security_json: dict[str, Any] | None,
+    rco_scan_json: dict[str, Any] | None,
+    auto_collect: bool,
+) -> dict[str, Any]:
+    merged = json.loads(json.dumps(previous))
+    sec = security_json or {}
+    rco_in = sec.get("rco_scan")
+    hc_in = sec.get("hc")
+    rco_in = rco_in if isinstance(rco_in, dict) else {}
+    hc_in = hc_in if isinstance(hc_in, dict) else {}
+
+    if rco_scan_json is not None:
+        # a new scan replaces the whole previous scan result so counts from
+        # different scans are never combined.
+        merged["rco_scan"] = build_security_provenance(
+            repo_dir,
+            security_json={"rco_scan": rco_in},
+            rco_scan_json=rco_scan_json,
+            auto_collect=auto_collect,
+        )["rco_scan"]
+    else:
+        rco = merged["rco_scan"]
+        version = rco_in.get("rco_version") or rco_in.get("version")
+        if version:
+            rco["rco_version"] = _str_or_not_recorded(version)
+        if rco_in.get("outcome"):
+            rco["outcome"] = _str_or_not_recorded(rco_in["outcome"])
+        counts = rco_in.get("counts")
+        if isinstance(counts, dict):
+            for key in rco["counts"]:
+                if key in counts:
+                    rco["counts"][key] = _int_or_none(counts[key])
+        if "scanned_files" in rco_in:
+            rco["scanned_files"] = _int_or_none(rco_in["scanned_files"])
+        if isinstance(rco_in.get("classifiers"), list):
+            rco["classifiers"] = [
+                _normalize_classifier_entry(item)
+                for item in rco_in["classifiers"] if isinstance(item, dict)
+            ]
+
+    hc = merged["hc"]
+    for target, aliases in (
+        ("version", ("version", "hc_version")),
+        ("runtime_version", ("runtime_version", "hc_runtime_version")),
+        ("verification", ("verification", "verification_status")),
+    ):
+        for alias in aliases:
+            if hc_in.get(alias):
+                hc[target] = _str_or_not_recorded(hc_in[alias])
+                break
+    if isinstance(hc_in.get("bundles"), list):
+        hc["bundles"] = [
+            _normalize_classifier_entry(item)
+            for item in hc_in["bundles"] if isinstance(item, dict)
+        ]
+    return merged
+
+
 def inspect_changelog(changelog_path: Path, version: str | None = None) -> dict[str, Any]:
     exists = changelog_path.is_file()
     result: dict[str, Any] = {
@@ -744,17 +999,12 @@ def inspect_changelog(changelog_path: Path, version: str | None = None) -> dict[
         for start, end, heading in spans:
             if ver_re.match(heading):
                 result["has_version"] = True
-                section_lines = lines[start:end]
-                result["has_security_provenance"] = any(
-                    SECURITY_PROVENANCE_H3_RE.match(ln.strip()) for ln in section_lines
-                )
+                result["has_security_provenance"] = _has_complete_provenance(lines[start:end])
                 break
     elif spans:
         start, end, _ = spans[0]
         result["has_version"] = True
-        result["has_security_provenance"] = any(
-            SECURITY_PROVENANCE_H3_RE.match(ln.strip()) for ln in lines[start:end]
-        )
+        result["has_security_provenance"] = _has_complete_provenance(lines[start:end])
     return result
 
 
@@ -785,8 +1035,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", required=True, help="Release version to stamp (e.g. 0.3.1 or v0.3.1)")
     parser.add_argument(
         "--date",
-        default=dt.date.today().isoformat(),
-        help="Release date YYYY-MM-DD (default: today)",
+        default=None,
+        help="Release date YYYY-MM-DD (default: existing stamped date, or today for a new entry)",
     )
     parser.add_argument(
         "--changelog",
@@ -820,7 +1070,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-collect",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="auto-collect missing rco/hc versions and repo classifier manifests (default: on)",
+        help="auto-collect missing rco/hc versions and classifier manifests from src/ and repo-root packages (default: on)",
     )
     parser.add_argument(
         "--write",
@@ -887,14 +1137,34 @@ def main(argv: list[str] | None = None) -> int:
         fetch_prs=args.fetch_prs,
         repo_slug=args.repo_slug,
     )
-    provenance = build_security_provenance(
-        repo_dir,
-        security_json=security_data,
-        rco_scan_json=rco_scan_data,
-        auto_collect=args.auto_collect,
-    )
-    section = render_version_section(norm_ver, args.date, grouped, provenance)
     existing = changelog_path.read_text(encoding="utf-8") if changelog_path.is_file() else None
+    previous_section = _existing_version_section(existing, norm_ver)
+    try:
+        previous = parse_existing_provenance(previous_section)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.date is None:
+        previous_date = (
+            re.match(r"^##\s+\S+\s+-\s+(\d{4}-\d{2}-\d{2})\s*$", previous_section[0])
+            if previous_section else None
+        )
+        args.date = previous_date.group(1) if previous_date else dt.date.today().isoformat()
+    if previous is not None:
+        provenance = update_existing_provenance(
+            repo_dir,
+            previous,
+            security_json=security_data,
+            rco_scan_json=rco_scan_data,
+            auto_collect=args.auto_collect,
+        )
+    else:
+        provenance = build_security_provenance(
+            repo_dir,
+            security_json=security_data,
+            rco_scan_json=rco_scan_data,
+            auto_collect=args.auto_collect,
+        )
+    section = render_version_section(norm_ver, args.date, grouped, provenance)
     updated = merge_changelog_text(existing, norm_ver, section)
 
     wrote = False

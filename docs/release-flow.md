@@ -369,7 +369,13 @@ differ, listed in each repo's `ci/gate.toml`.
      manifest SHA-256, mode).
   Unavailable fields are emitted explicitly as `not recorded` or `none`.
   Verify at bump time with `si4ai changelog --repo <checkout> --version <ver> --check`
-  or `si4ai ship bump-pr --require-changelog`.
+  or `si4ai ship bump-pr --require-changelog`. Both checks fail unless that version's entry
+  contains the four fields of a complete `### security & provenance` block.
+  Auto-discovery of shipped bundles scans only `src/` and repo-root Python
+  packages, skipping test, fixture, scratch, artifact and build directories.
+  Re-running for an existing version preserves its stamped date and
+  provenance; pass `--date` to change the date, or `--security-json` /
+  `--rco-scan-json` to update provenance.
 - **Release tag.** The current template `workflow-templates/release.yml`
   does not call `ci.yml` at the tag: `release_build.yml` proves
   `ci_gate` already passed on this tree (`ci_check: passed`) and reruns
