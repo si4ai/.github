@@ -14,10 +14,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable
 
+import validate_guard as vg
 import workflow_common as wc
 
 
@@ -63,9 +65,10 @@ def resolve_target(
         if not wc.SHORT_SHA_RE.match(expected_sha):
             raise wc.WorkflowError(f"invalid --sha value: {expected_sha}")
         if not head_sha.lower().startswith(expected_sha.lower()):
-            raise wc.WorkflowError(
-                f"head SHA mismatch for {ref_label}: expected {expected_sha}, got {head_sha}"
-            )
+            message = f"head SHA mismatch for {ref_label}: expected {expected_sha}, got {head_sha}"
+            if pr is not None:
+                message += "\n" + wc.next_pr(repo, pr, "pr status")
+            raise wc.WorkflowError(message)
 
     return {
         "repo": repo,
@@ -124,7 +127,7 @@ def run_targeted_tests_list(
     if not which_fn("rco"):
         return {"tool": "none", "tests": [], "note": "rco not on PATH"}
     proc = runner(
-        ["rco", "tests", "--base", f"origin/{base_ref}"],
+        ["rco", "tests", f"origin/{base_ref}", "HEAD", "--list"],
         cwd=repo_dir,
         log_path=logs_dir / "rco-tests.log",
         check=False,
@@ -194,6 +197,8 @@ def run_preflight(
     sha = target["sha"]
     base_ref = target["base_ref"]
 
+    self_check = vg.check_not_self(args.repo, pr=args.pr, sha=sha, runner=runner)
+
     statuses = wc.gh_api_json(
         f"repos/{args.repo}/commits/{sha}/statuses?per_page=100",
         runner=runner,
@@ -208,12 +213,14 @@ def run_preflight(
     )
     if existing and not args.allow_existing_status:
         first = existing[0]
-        raise wc.WorkflowError(
+        message = (
             f"existing {args.context} status on {sha[:12]}: "
             f"state={first.get('state')} id={first.get('id')} "
-            f"desc={first.get('description')!r}",
-            exit_code=2,
+            f"desc={first.get('description')!r}"
         )
+        if args.pr is not None:
+            message += "\n" + wc.next_pr(args.repo, args.pr, "pr status")
+        raise wc.WorkflowError(message, exit_code=2)
 
     if inflight_path is not None:
         wc.append_inflight(inflight_path, "RUNNING", [args.repo, target["ref_label"], sha])
@@ -274,6 +281,7 @@ def run_preflight(
         "logs_dir": str(logs_dir),
         "inflight_open_fails": open_fails,
         "existing_validator_statuses": len(existing),
+        "acting_role": self_check["acting_role"],
         "ci": ci_summary,
         "commits": commits,
         "diffstat_summary": diff_summary,
@@ -322,6 +330,10 @@ def format_compact(result: dict[str, Any]) -> str:
         f"[ok] targeted-tests: tool={tt['tool']} lines={tt.get('total_lines', 0)} "
         f"logs={result['logs_dir']}"
     )
+    pr_match = re.fullmatch(r"pr-([1-9][0-9]*)", t["ref_label"])
+    if pr_match and t.get("state") != "branch":
+        pr = pr_match.group(1)
+        lines.append(wc.next_ci(t["repo"], pr, ci) if mc["ok"] else wc.next_pr(t["repo"], pr, "pr status"))
     return "\n".join(lines)
 
 

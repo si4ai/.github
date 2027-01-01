@@ -292,7 +292,7 @@ class ReuseJudge(unittest.TestCase):
         probs, ok = self.verdict(no_api, needs=reuse_needs(reuse_result="failure"))
         self.assertEqual(ok, set())
         for over in ({"EVENT_NAME": "workflow_dispatch"}, {"EVENT_NAME": "pull_request_target"},
-                     {"PR_BASE_REF": "main"}, {"PR_HEAD_REPO": "someone/example"}):
+                     {"PR_BASE_REF": ""}, {"PR_HEAD_REPO": "someone/example"}):
             with self.subTest(over=over):
                 probs, ok = self.verdict(no_api, dict(REUSE_ENV, **over))
                 self.assertEqual(ok, set())

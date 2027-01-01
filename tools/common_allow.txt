@@ -6,6 +6,8 @@
 
 # Neutral Title-case words that may appear anywhere in a commit message, PR
 # text or comment, mid-line too (was DESK_WORD_ALLOWLIST in check_pack.py).
+# Entries marked "# check_hygiene" also apply to check_hygiene file and
+# commit scans. All entries here apply to check_pack and pr_text.
 [anywhere]
 across
 add
@@ -27,9 +29,10 @@ apache
 api
 apply
 archive
+artifact  # check_hygiene: CI build/packaging term
 assert
 async
-auditor
+auditor  # check_hygiene: si4ai desk role
 auth
 aws
 base
@@ -39,14 +42,15 @@ between
 body
 book
 both
-branch
+boxwatch  # check_hygiene: si4ai desk role
+branch  # check_hygiene: git/vcs term
 bridge
 brief
 briefed
 briefings
 briefs
 build
-builder
+builder  # check_hygiene: si4ai desk role
 bump
 but
 by
@@ -65,6 +69,7 @@ children
 claim
 claims
 class
+classifier  # check_hygiene: ML/hc domain term
 clean
 client
 clip
@@ -75,7 +80,7 @@ cold
 column
 columns
 command
-commit
+commit  # check_hygiene: git/vcs term
 commits
 compare
 concurrency
@@ -95,6 +100,7 @@ csharp
 css
 cursor
 cut
+daemon  # check_hygiene: system service term
 data
 db
 default
@@ -150,7 +156,7 @@ full
 function
 functions
 garden
-gardener
+gardener  # check_hygiene: si4ai desk role
 gemfile
 get
 git
@@ -159,6 +165,7 @@ given
 glance
 go
 golang
+governor  # check_hygiene: si4ai control/policy term
 graph
 graphs
 group
@@ -172,7 +179,7 @@ how
 however
 http
 https
-hygiene
+hygiene  # check_hygiene: si4ai check name
 install
 into
 issue
@@ -186,6 +193,7 @@ join
 json
 keep
 key
+keyring  # check_hygiene: credential store term
 kotlin
 label
 labels
@@ -199,7 +207,9 @@ least
 left
 letter
 letters
+liaison  # check_hygiene: si4ai desk role
 like
+lineage  # check_hygiene: data/artifact provenance term
 linux
 list
 load
@@ -211,10 +221,11 @@ loops
 mail
 main
 make
+manifest  # check_hygiene: package/export metadata term
 mark
 markdown
 measure
-merge
+merge  # check_hygiene: git/vcs term
 message
 messages
 mill
@@ -275,24 +286,29 @@ poll
 port
 power
 powershell
+preflight  # check_hygiene: release/validator phase name
 print
 private
 project
 projects
+protocol  # check_hygiene: mill/SPIN protocol term
+protocols  # check_hygiene: mill/SPIN protocol term
 public
 pull
 push
+pytest  # check_hygiene: Python test runner name
 python
 query
 rakefile
 read
 readme
 ready
+reaper  # check_hygiene: process/worker cleanup term
 record
 records
 refuse
 regression
-release
+release  # check_hygiene: si4ai desk role and workflow term
 render
 reply
 report
@@ -309,6 +325,7 @@ review
 rewrite
 right
 role
+rollout  # check_hygiene: deployment/CI phase term
 room
 rooms
 root
@@ -329,6 +346,7 @@ send
 session
 set
 several
+shadow  # check_hygiene: shadow-mode classifier term
 shell
 ship
 shipper
@@ -358,6 +376,7 @@ tags
 take
 target
 task
+telemetry  # check_hygiene: metrics/logging term
 test
 tests
 text
@@ -389,10 +408,13 @@ true
 try
 type
 typescript
+typesetter  # check_hygiene: si4ai desk role
 under
 unable
 unit
 unix
+unmodeled  # check_hygiene: SPIN/protocol check term
+unmodelled  # check_hygiene: SPIN/protocol check term (UK spelling)
 unreleased
 until
 update
@@ -402,11 +424,12 @@ used
 user
 users
 using
-validator
+validator  # check_hygiene: si4ai desk role
 value
 values
 verb
 verbs
+verifier  # check_hygiene: verification role/tool term
 version
 via
 view
@@ -414,6 +437,7 @@ wait
 wall
 want
 warm
+webhook  # check_hygiene: HTTP callback term
 when
 where
 which
@@ -425,6 +449,7 @@ windows
 with
 without
 work
+workflow  # check_hygiene: GitHub Actions workflow term
 write
 xcode
 yes
@@ -562,4 +587,4 @@ zendesk
 # Exact complete-IP-shaped tokens that are product versions, not hosts.
 # 8.4.13.1 is the official MySQL 8.4 Windows zip revision.
 [address]
-8.4.13.1
+8.4.13.1  # official MySQL 8.4 Windows zip revision

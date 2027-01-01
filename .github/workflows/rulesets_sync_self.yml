@@ -10,7 +10,7 @@ on:
         description: "Comma-separated repo names"
         type: string
         required: false
-        default: "the-mill,repo-context-optimizer,md2xarticle"
+        default: "the-mill,repo-context-optimizer,md2xarticle,hybrid-classifier"
       apply:
         description: "Make the changes instead of printing the plan"
         type: boolean

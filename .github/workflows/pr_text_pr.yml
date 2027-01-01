@@ -1,0 +1,25 @@
+# PR title and body checks for this repo. Issues, comments and daily sweeps
+# remain in pr_text_self.yml.
+name: pr_text
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-text-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' && github.event_name != 'schedule' }}
+
+jobs:
+  pr_text:
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ./.github/workflows/pr_text.yml
+    with:
+      hygiene_mode: report

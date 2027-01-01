@@ -4,7 +4,8 @@
 #
 # Personal identifiers, secrets, home paths, addresses, emails, name tokens,
 # typographic marks and junk files in the commit range, plus the PR title
-# and body on a pull_request event. It reads the caller's optional
+# and body on a pull_request event unless scan_pr_text is false.
+# It reads the caller's optional
 # ci/hygiene.toml and tools/hygiene_words.txt from the caller's tree.
 #
 # Report only by default: strict is false, so findings print and the job
@@ -21,6 +22,11 @@ on:
         type: boolean
         required: false
         default: false
+      scan_pr_text:
+        description: "Scan the PR title and body here; false when the separate pr_text workflow checks them"
+        type: boolean
+        required: false
+        default: true
       rco_reports:
         description: "Also run the contract-notice and diff/affected-test reports with the rco in the caller's own tree (src/), for the repo that develops rco"
         type: boolean
@@ -59,6 +65,7 @@ jobs:
           PUSH_SHA: ${{ github.sha }}
           EVENT_PATH: ${{ github.event_path }}
           STRICT: ${{ inputs.strict }}
+          SCAN_PR_TEXT: ${{ inputs.scan_pr_text }}
         run: |
           set -euo pipefail
           base=""
@@ -85,7 +92,7 @@ jobs:
             exit 0
           fi
           event_args=()
-          if [ -n "${EVENT_PATH:-}" ] && [ -f "$EVENT_PATH" ]; then
+          if [ "$SCAN_PR_TEXT" != "false" ] && [ -n "${EVENT_PATH:-}" ] && [ -f "$EVENT_PATH" ]; then
             event_args=(--event "$EVENT_PATH")
           fi
           strict_args=()

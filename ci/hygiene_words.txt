@@ -49,6 +49,7 @@ aws
 bad
 barrier
 base
+basic
 bearer
 before
 behavior
@@ -100,6 +101,7 @@ clamp
 class
 claude
 clean
+cleaning
 cleanup
 cli
 client
@@ -119,6 +121,7 @@ command
 commands
 commit
 commits
+common
 compare
 composite
 compresses
@@ -138,6 +141,7 @@ copilot
 copy
 core
 correct
+could
 count
 counters
 counts
@@ -168,7 +172,9 @@ desks
 detail
 deterministic
 devin
+did
 diff
+direct
 display
 doc
 docs
@@ -213,13 +219,16 @@ exit
 expect
 expensive
 export
+extract
 extra
 fail
+failed
 fake
 false
 february
 feedback
 fetch
+fell
 few
 fields
 file
@@ -269,6 +278,7 @@ great
 green
 grok
 group
+groups
 handler
 helpers
 high
@@ -284,6 +294,7 @@ http
 https
 hygiene
 identifier
+identical
 import
 importing
 index
@@ -303,6 +314,7 @@ its
 january
 jira
 job
+jobs
 join
 json
 judge
@@ -342,6 +354,7 @@ logger
 loop
 loops
 lose
+low
 lower
 mail
 main
@@ -434,6 +447,7 @@ paragraph
 parameter
 parent
 parse
+parser
 part
 pass
 path
@@ -463,6 +477,7 @@ playwright
 poll
 popen
 port
+post
 power
 pre
 prefer
@@ -470,6 +485,7 @@ print
 println
 private
 proactor
+process
 producer
 products
 program
@@ -515,6 +531,7 @@ request
 requests
 require
 required
+requires
 reset
 resource
 result
@@ -554,6 +571,7 @@ schema
 score
 script
 scripted
+secondary
 secret
 see
 select
@@ -608,6 +626,7 @@ string
 stub
 subcommands
 such
+summarize
 summary
 sunday
 swagger
@@ -624,6 +643,7 @@ takes
 target
 task
 teachings
+temp
 test
 tests
 testing
@@ -654,6 +674,7 @@ toml
 tool
 tools
 top
+traceback
 trail
 trailer
 tree
@@ -696,6 +717,7 @@ wait
 wall
 want
 warm
+warning
 wave
 weakness
 wednesday

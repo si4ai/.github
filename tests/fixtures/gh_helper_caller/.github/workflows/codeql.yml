@@ -1,0 +1,25 @@
+name: codeql
+on:
+  schedule:
+  - cron: "17 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  codeql_python:
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+    with:
+      languages: '["python"]'
+  codeql_actions:
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+    with:
+      languages: '["actions"]'

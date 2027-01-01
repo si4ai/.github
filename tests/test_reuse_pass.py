@@ -60,7 +60,7 @@ class Api:
             sha = path.split("/commits/")[1].split("/")[0]
             rows = [r for r in self.runs if r["head_sha"] == sha]
             return {"total_count": len(rows), "check_runs": rows}
-        if "/actions/runs?" in path:
+        if "/actions/runs?" in path or "/actions/workflows/" in path:
             return {"workflow_runs": list(self.workflow_runs)}
         if "/actions/runs/" in path:
             run = {"repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
@@ -209,7 +209,7 @@ class EarlierRunIsVerified(unittest.TestCase):
         row["details_url"] = "https://example.com/check/1"
         run, logs = find(Api([row]))
         self.assertIsNone(run)
-        self.assertIn("no workflow job link", logs[0])
+        self.assertIn("no earlier conclusive run", logs[0])
 
     def test_nothing_a_job_wrote_is_read(self):
         api = Api([cr(1, "success", "2026-12-10T10:00:00Z")])
@@ -239,7 +239,6 @@ class PolicyNeverSkips(unittest.TestCase):
             {"EVENT_NAME": "workflow_dispatch"},
             {"EVENT_NAME": "pull_request_target"},
             {"EVENT_NAME": "schedule"},
-            {"PR_BASE_REF": "main"},
             {"PR_BASE_REF": ""},
             {"PR_HEAD_REPO": "someone/example"},
         ]

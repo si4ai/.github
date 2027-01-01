@@ -1,0 +1,39 @@
+# Docker action for the publish-pypi composite. The image is the official
+# pypa/gh-action-pypi-publish v1.14.3 image at commit
+# 7245906fb61fa33a13554f9d5fb856fe61758086, pinned by digest.
+# github actions docker steps forward the caller's OIDC variables to this
+# container, so trusted publishing and PEP 740 attestations work as before.
+name: publish-pypi container
+description: upload the dist artifact to pypi with trusted publishing and PEP 740 attestations
+inputs:
+  user:
+    description: pypi user
+    default: __token__
+  password:
+    description: empty for trusted publishing
+    default: ''
+  repository-url:
+    description: upload url
+    default: https://upload.pypi.org/legacy/
+  packages-dir:
+    description: directory holding the sdist and wheel
+    default: dist
+  verify-metadata:
+    description: check metadata before uploading
+    default: 'true'
+  skip-existing:
+    description: skip distributions that already exist
+    default: 'false'
+  verbose:
+    description: verbose output
+    default: 'true'
+  print-hash:
+    description: print hash values of uploaded files
+    default: 'true'
+  attestations:
+    description: generate and upload PEP 740 attestations
+    default: 'true'
+runs:
+  using: docker
+  # v1.14.3
+  image: docker://ghcr.io/pypa/gh-action-pypi-publish@sha256:411241df99067c98b6d08fd8e26d14e86740a22460599c2af571e6dc26e27ffc

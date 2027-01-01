@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -v
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -16,6 +17,10 @@ import release_ship as rs  # noqa: E402
 import validator_post as vpost  # noqa: E402
 import verdict_comment as vc  # noqa: E402
 import workflow_common as wc  # noqa: E402
+
+# These tests exercise the tools as the validator desk; the self-validation
+# guard (card 1654) needs a known acting role, and CI runners have no git identity.
+os.environ["SI4AI_GH_APP_ROLE"] = "validator"
 
 REPO = "si4ai/example"
 SHA_A = "a" * 40
@@ -251,28 +256,24 @@ class TestValidatorPostComment(unittest.TestCase):
         self.assertFalse(res["comment_posted_new"])
         self.assertIn(f"target_url={COMMENT_URL}", h.posts(f"statuses/{SHA_A}")[0])
 
-    def test_same_sha_comment_with_other_verdict_is_updated_in_place(self) -> None:
+    def test_same_sha_comment_with_other_verdict_is_refused(self) -> None:
         stale_url = "https://github.com/si4ai/example/pull/50#issuecomment-8001"
         h = PostHarness(comments=[
             {"id": 8001, "body": clean_body(SHA_A, verdict="PASS WITH WARNINGS"),
              "html_url": stale_url, "user": BOT},
         ])
-        res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
-        patches = [c for c in h.calls if "-X PATCH" in " ".join(c)]
-        self.assertEqual(len(patches), 1)
-        self.assertIn("issues/comments/8001", " ".join(patches[0]))
-        self.assertIn(f"body={clean_body()}", patches[0])
-        self.assertEqual(h.posts("issues/50/comments"), [])
-        self.assertTrue(res["comment_updated"])
-        self.assertEqual(res["comment_body"], clean_body())
-        self.assertIn(f"target_url={stale_url}", h.posts(f"statuses/{SHA_A}")[0])
+        with self.assertRaises(wc.WorkflowError) as ctx:
+            vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
+        self.assertEqual(ctx.exception.exit_code, 2)
+        self.assertIn("at most one verdict", str(ctx.exception))
+        self.assertEqual([c for c in h.calls if "-X PATCH" in " ".join(c) or "-X POST" in " ".join(c)], [])
 
-    def test_same_sha_comment_with_other_text_is_updated_in_place(self) -> None:
+    def test_same_sha_comment_with_other_text_is_refused(self) -> None:
         other = vc.VerdictComment("PASS", SHA_A, "ci_gate green", "11 passed", "none", "clean").render()
         h = PostHarness(comments=[{"id": 8002, "body": other, "html_url": COMMENT_URL, "user": BOT}])
-        res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
-        self.assertEqual(len([c for c in h.calls if "-X PATCH" in " ".join(c)]), 1)
-        self.assertEqual(res["comment_body"], clean_body())
+        with self.assertRaises(wc.WorkflowError):
+            vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
+        self.assertEqual([c for c in h.calls if "-X PATCH" in " ".join(c) or "-X POST" in " ".join(c)], [])
 
     def test_identical_same_sha_comment_is_reused_without_patch(self) -> None:
         h = PostHarness(comments=[{"id": 9001, "body": clean_body(SHA_A), "html_url": COMMENT_URL, "user": BOT}])
@@ -280,14 +281,14 @@ class TestValidatorPostComment(unittest.TestCase):
         self.assertEqual([c for c in h.calls if "-X PATCH" in " ".join(c)], [])
         self.assertFalse(res["comment_updated"])
 
-    def test_dry_run_does_not_patch_stale_same_sha_comment(self) -> None:
+    def test_dry_run_refuses_stale_same_sha_comment_and_writes_nothing(self) -> None:
         h = PostHarness(comments=[
             {"id": 8001, "body": clean_body(SHA_A, verdict="PASS WITH WARNINGS"),
              "html_url": COMMENT_URL, "user": BOT},
         ])
-        res = vpost.run_post(post_args([*COMMENT_ARGS, "--dry-run"]), runner=h.runner)
+        with self.assertRaises(wc.WorkflowError):
+            vpost.run_post(post_args([*COMMENT_ARGS, "--dry-run"]), runner=h.runner)
         self.assertEqual([c for c in h.calls if "-X PATCH" in " ".join(c) or "-X POST" in " ".join(c)], [])
-        self.assertEqual(res["comment_body"], clean_body())
 
     def test_lookalike_user_comment_is_not_reused(self) -> None:
         h = PostHarness(comments=[
@@ -297,13 +298,14 @@ class TestValidatorPostComment(unittest.TestCase):
         vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
         self.assertEqual(len(h.posts("issues/50/comments")), 1)
 
-    def test_previous_status_without_link_is_reposted_with_link(self) -> None:
+    def test_previous_same_status_without_link_is_kept_not_reposted(self) -> None:
         h = PostHarness(statuses=[
             {"context": "validator", "state": "success", "id": 9, "description": "Pass", "creator": BOT},
         ])
         res = vpost.run_post(post_args(COMMENT_ARGS), runner=h.runner)
-        self.assertTrue(res["posted_new"])
-        self.assertIn(f"target_url={COMMENT_URL}", h.posts(f"statuses/{SHA_A}")[0])
+        self.assertFalse(res["posted_new"])
+        self.assertEqual(res["status_id"], 9)
+        self.assertEqual(h.posts(f"statuses/{SHA_A}"), [])
 
     def test_hygiene_rejection_posts_nothing(self) -> None:
         h = PostHarness()

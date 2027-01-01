@@ -14,10 +14,14 @@
 
 [[rule]]
 paths = [
+  "actions/**",
   "tests/**",
   "tools/**",
+  "src/**",
+  "pyproject.toml",
   "ci/**",
   ".github/**",
   "templates/**",
+  "workflow-templates/**",
 ]
 jobs = ["fixtures"]

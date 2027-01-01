@@ -1,0 +1,63 @@
+# template workflow: manual + off-peak scheduled OS pytest via si4ai/.github.
+# Copy to .github/workflows/pytest-os.yml together with ci.yml and pr_text.yml.
+# every new repo needs all three. runs windows, macOS, and linux ARM64 on demand
+# (workflow_dispatch) and during off-peak hours (schedule).
+# This workflow is separate and non-blocking: do not add it to ci_gate, and do
+# not require its checks in branch or tag rulesets. It replaces the legacy
+# macOS-only macos-check.yml; delete that file when migrating to avoid duplicates.
+# Passing runs record a v2 reuse-key fingerprint so
+# follow-up PR, merge_group, fold, and push runs can skip unchanged OS tests.
+# Replace <PINNED_SHA> with the same sha as ci.yml and pr_text.yml.
+name: pytest-os
+
+on:
+  schedule:
+    # off-peak daily catch-up (10:00 UTC = 2:00 AM PT / 3:00 AM PDT)
+    - cron: "0 10 * * *"
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "target OS runner to execute"
+        type: choice
+        required: false
+        default: all
+        options:
+          - all
+          - windows
+          - macos
+          - linux_arm64
+      scope:
+        description: "full runs all OS-applicable tests at HEAD; selected intersects BASE..HEAD"
+        type: choice
+        required: false
+        default: full
+        options:
+          - full
+          - selected
+      python_versions:
+        description: "JSON array of python versions"
+        type: string
+        required: false
+        default: '["3.10", "3.13"]'
+      defer_unavailable:
+        description: "defer without failing if a runner cannot be acquired before start"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  pytest_os:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
+    with:
+      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
+      daily_os_check: true
+      force_full: ${{ github.event_name == 'schedule' || inputs.scope == 'full' }}
+      run_windows: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows' }}
+      run_macos: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'macos' }}
+      run_linux_arm64: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'linux_arm64' }}
+      defer_unavailable: ${{ github.event_name == 'workflow_dispatch' && inputs.defer_unavailable || false }}
