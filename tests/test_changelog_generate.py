@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
@@ -361,6 +362,142 @@ class TestChangelogGenerate(unittest.TestCase):
         self.assertIn("## 0.1.1 - 2026-12-31", proc.stdout)
         self.assertIn("### security & provenance", proc.stdout)
         self.assertIn("tool=changelog ", proc.stderr)
+
+    def test_ship_require_changelog_checks_version_and_provenance(self) -> None:
+        repo = _init_sample_repo(self.tmp)
+        changelog = repo / "CHANGELOG.md"
+        provenance = cg.render_security_provenance(
+            cg.build_security_provenance(repo, auto_collect=False)
+        )
+        entry = "# Changelog\n\n## 0.1.1 - 2026-12-31\n\n### changed\n\n- a change\n\n"
+        fence = chr(96) * 3
+        cases = {
+            "missing file": None,
+            "heading only": entry,
+            "empty provenance": entry + "### security & provenance\n",
+            "another version": entry + "## 0.1.0 - 2026-12-30\n\n" + provenance + "\n",
+            "another subsection": entry + "### security & provenance\n\n### changed\n\n"
+                + "\n".join(provenance.splitlines()[2:]) + "\n",
+            "fenced example": entry + fence + "\n" + provenance + "\n" + fence + "\n",
+            "wrong version": ("# Changelog\n\n## 0.1.0 - 2026-12-30\n\n" + provenance + "\n"),
+        }
+
+        def no_commands(*args: object, **kwargs: object) -> None:
+            self.fail("dry-run or rejected bump must not push or create a pull request")
+
+        def args_for(required: bool) -> object:
+            argv = [
+                "bump-pr", "--repo", "si4ai/example", "--version", "0.1.1",
+                "--release-branch", "release/0.1.1", "--workdir", str(self.tmp / "work"),
+                "--dry-run",
+            ]
+            if required:
+                argv.append("--require-changelog")
+            return rs.build_parser().parse_args(argv)
+
+        bump = {"bump_sha": "a" * 40, "files": ["CHANGELOG.md"], "version_check": {"consistent": True}}
+        with mock.patch.object(rs.wc, "ensure_clean_checkout", return_value=repo), \
+                mock.patch.object(rs, "_verify_bump_commit", return_value=bump):
+            for label, content in cases.items():
+                with self.subTest(label=label):
+                    if content is None:
+                        changelog.unlink(missing_ok=True)
+                    else:
+                        changelog.write_text(content, encoding="utf-8")
+                    with self.assertRaises(rs.wc.WorkflowError):
+                        rs.cmd_bump_pr(args_for(True), runner=no_commands)
+                    check = self._run_tool("--repo", str(repo), "--version", "0.1.1", "--check", "--json")
+                    self.assertEqual(check.returncode, 1, check.stdout + check.stderr)
+                    self.assertFalse(json.loads(check.stdout)["has_security_provenance"])
+
+            changelog.write_text(entry, encoding="utf-8")
+            optional = rs.cmd_bump_pr(args_for(False), runner=no_commands)
+            self.assertFalse(optional["changelog"]["has_security_provenance"])
+
+            changelog.write_text(entry + provenance + "\n", encoding="utf-8")
+            valid = rs.cmd_bump_pr(args_for(True), runner=no_commands)
+            self.assertTrue(valid["changelog"]["has_version"])
+            self.assertTrue(valid["changelog"]["has_security_provenance"])
+            check = self._run_tool("--repo", str(repo), "--version", "0.1.1", "--check", "--json")
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_rewrite_preserves_date_and_provenance_unless_explicit(self) -> None:
+        repo = _init_sample_repo(self.tmp)
+        changelog = repo / "CHANGELOG.md"
+        sec = self.tmp / "security.json"
+        original = {
+            "rco_scan": {
+                "rco_version": "0.4.11",
+                "outcome": "passed",
+                "counts": {"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0},
+                "scanned_files": 12,
+                "classifiers": [{
+                    "name": "rco_suspects", "artifact_id": "v0004",
+                    "manifest_sha256": "a" * 64, "mode": "shadow",
+                }],
+            },
+            "hc": {
+                "version": "0.3.1",
+                "runtime_version": "0.3.0",
+                "verification": "Ed25519 + SHA-256 verified, pickle-free",
+                "bundles": [{
+                    "name": "hc_judge_router", "artifact_id": "v0001",
+                    "manifest_sha256": "b" * 64, "mode": "shadow",
+                }],
+            },
+        }
+        sec.write_text(json.dumps(original), encoding="utf-8")
+        common = ["--repo", str(repo), "--version", "0.1.1", "--write", "--json"]
+
+        def run(*extra: str) -> dict:
+            proc = self._run_tool(*common, *extra)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+
+        first = run("--date", "2026-12-01", "--security-json", str(sec), "--no-auto-collect")
+        saved = changelog.read_text(encoding="utf-8")
+
+        for flags in (("--no-auto-collect",), ("--auto-collect",)):
+            with self.subTest(flags=flags):
+                again = run(*flags)
+                self.assertEqual(again["date"], "2026-12-01")
+                self.assertEqual(again["security_provenance"], first["security_provenance"])
+                self.assertEqual(changelog.read_text(encoding="utf-8"), saved)
+
+        partial = run("--date", "2026-12-02", "--no-auto-collect")
+        self.assertEqual(partial["date"], "2026-12-02")
+        self.assertEqual(partial["security_provenance"], first["security_provenance"])
+
+        sec.write_text(json.dumps({"hc": {"verification": "not recorded", "bundles": []}}), encoding="utf-8")
+        changed = run("--security-json", str(sec), "--no-auto-collect")
+        self.assertEqual(changed["date"], "2026-12-02")
+        self.assertEqual(changed["security_provenance"]["rco_scan"], first["security_provenance"]["rco_scan"])
+        self.assertEqual(changed["security_provenance"]["hc"]["version"], "0.3.1")
+        self.assertEqual(changed["security_provenance"]["hc"]["runtime_version"], "0.3.0")
+        self.assertEqual(changed["security_provenance"]["hc"]["verification"], "not recorded")
+        self.assertEqual(changed["security_provenance"]["hc"]["bundles"], [])
+
+        scan = self.tmp / "scan.json"
+        scan.write_text(json.dumps({
+            "rco_version": "0.4.12",
+            "scanned": 20,
+            "counts": {"findings": 1, "by_confidence": {"high": 1, "medium": 0, "low": 0}},
+            "outcome": "failed",
+        }), encoding="utf-8")
+        rescanned = run("--rco-scan-json", str(scan), "--no-auto-collect")
+        self.assertEqual(rescanned["security_provenance"]["rco_scan"]["rco_version"], "0.4.12")
+        self.assertEqual(rescanned["security_provenance"]["rco_scan"]["outcome"], "failed")
+        self.assertEqual(rescanned["security_provenance"]["rco_scan"]["counts"]["total"], 1)
+        self.assertEqual(rescanned["security_provenance"]["rco_scan"]["classifiers"], [])
+        self.assertEqual(rescanned["security_provenance"]["hc"], changed["security_provenance"]["hc"])
+
+        # explicit provenance can also be round-tripped when only one hc version is recorded
+        for hc in ({"version": "0.3.1"}, {"runtime_version": "0.3.0"}, {}):
+            with self.subTest(hc=hc):
+                data = cg.build_security_provenance(repo, security_json={"hc": hc}, auto_collect=False)
+                parsed = cg.parse_existing_provenance(cg.render_security_provenance(data).splitlines())
+                self.assertEqual(parsed, data)
+
 
     def test_release_ship_preflight_compact_includes_changelog(self) -> None:
         base = {
