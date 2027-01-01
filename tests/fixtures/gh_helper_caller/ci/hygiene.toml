@@ -1,0 +1,3 @@
+# Repo hygiene settings for the shared hygiene report.
+# Ordinary words this repo writes title-cased mid-line (code identifiers and prose).
+words = ["any", "false", "markdown", "none", "path", "true", "adapter", "compact", "config", "default", "every", "exception", "exit", "generic", "make", "never", "pick", "pluggable", "regex", "resolve", "return", "rewrite", "run", "semantic", "strategy", "temporary", "validate", "verified", "walk", "python", "ordinary"]

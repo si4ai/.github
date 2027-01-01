@@ -1,0 +1,65 @@
+# PyPI release. Trusted publishing (OIDC): no stored token.
+# The publisher is bound to this file name (release.yml) and the environment
+# name (pypi); renaming either breaks publishing.
+#   workflow_dispatch from main -> build and verify only, no upload (dry run).
+#   push of a v* tag -> build and verify -> publish to PyPI (environment: pypi)
+name: release
+
+"on":
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # No ci.yml call at the tag: release_build proves ci_gate already passed
+  # on this tree (ci_check: passed, the default) and reruns no tests.
+  build:
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: si4ai/.github/.github/workflows/release_build.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+    with:
+      install_command: |
+        python -m pip install build==1.6.1 twine==7.0.0
+        python -m pip install -e ".[dev]"
+      test_command: pytest -n 1
+      dist_name: agent_efficiency_dashboard
+      smoke_command: |
+        set -eu
+        python -m venv /tmp/aed-smoke
+        /tmp/aed-smoke/bin/pip install dist/*.whl
+        cd /tmp
+        /tmp/aed-smoke/bin/aed --help
+        /tmp/aed-smoke/bin/aed brief --help
+        /tmp/aed-smoke/bin/aed priors-review --help
+        /tmp/aed-smoke/bin/aed render --help
+
+  # no pypi publish without a validator pass at this code: a pass on the tag
+  # sha, or on an ancestor when only changelog files and release version
+  # swaps changed (si4ai/.github docs/release-pass-gate.md).
+  pass_gate:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      statuses: read
+    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+
+  publish_pypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, pass_gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/agent-efficiency-dashboard/
+    permissions:
+      id-token: write
+    steps:
+      - uses: si4ai/.github/actions/publish-pypi@1478f5fba1318df9b1afee7d88f730fff1100219

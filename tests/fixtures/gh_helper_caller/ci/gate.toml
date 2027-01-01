@@ -1,0 +1,13 @@
+# jobs planned by the shared si4ai/.github planner.
+# macos pytest runs only in the separate off-peak macos-check workflow.
+# linux arm64 pytest runs only in the separate pytest-os.yml workflow.
+always = ["reuse", "hygiene", "hidden_code"]
+flagged = ["pytest", "pytest_py311", "pytest_py313", "pack", "codeql_python", "codeql_actions", "pytest_windows", "actionlint"]
+event_jobs.pull_request = ["pr_text"]
+event_jobs.workflow_dispatch = ["pytest", "pytest_py311", "pytest_py313", "pack", "codeql_python", "codeql_actions", "pytest_windows", "actionlint"]
+
+# fold a release branch into main with every check.
+[fold]
+jobs = ["pytest", "pytest_py311", "pytest_py313", "pack", "codeql_python", "codeql_actions", "pytest_windows", "actionlint"]
+base = "main"
+head_prefix = "release/"

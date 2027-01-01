@@ -1,0 +1,54 @@
+# manual and off-peak os-specific pytest workflow via si4ai/.github.
+# the daily schedule at 10:00 utc (2:00 am pt) catches deferred windows
+# and linux arm64 runs. macos has its separate daily macos-check workflow.
+# neither scheduled nor manual runs here are part of ci_gate.
+name: pytest-os
+on:
+  schedule:
+  - cron: "0 10 * * *"
+  workflow_dispatch:
+    inputs:
+      os:
+        description: target os runner to execute
+        type: choice
+        required: false
+        default: all
+        options:
+        - all
+        - windows
+        - macos
+        - linux_arm64
+      scope:
+        description: full runs all os-applicable tests at head; selected intersects base..head
+        type: choice
+        required: false
+        default: full
+        options:
+        - full
+        - selected
+      python_versions:
+        description: json array of python versions
+        type: string
+        required: false
+        default: '["3.10", "3.13"]'
+      defer_unavailable:
+        description: defer without failing if an os runner cannot be acquired before start
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+jobs:
+  pytest_os:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@1478f5fba1318df9b1afee7d88f730fff1100219
+    with:
+      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
+      install_cmd: pip install -e ".[dev]"
+      pytest_args: -n 1
+      force_full: ${{ github.event_name == 'schedule' || inputs.scope == 'full' }}
+      run_windows: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows' }}
+      run_macos: ${{ github.event_name != 'schedule' && (inputs.os == 'all' || inputs.os == 'macos') }}
+      run_linux_arm64: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'linux_arm64' }}
+      defer_unavailable: ${{ github.event_name == 'workflow_dispatch' && inputs.defer_unavailable || false }}
