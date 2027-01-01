@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import shlex
 import subprocess
@@ -364,6 +365,9 @@ def expected_python_versions(raw: str | None) -> list[str]:
     return ["3.10", "3.13"]
 
 
+LEG_RECORD_RE = re.compile(r"^(?P<leg>.+?)(?:\.a(?P<attempt>[0-9]+))?\.(?P<kind>started|outcome)$")
+
+
 def load_leg_records(legs_dir: str | Path) -> dict[str, dict[str, str]]:
     """leg key (`<os>-<python-version>`) -> {started, outcome} from per-leg artifacts.
 
@@ -371,17 +375,29 @@ def load_leg_records(legs_dir: str | Path) -> dict[str, dict[str, str]]:
     `os-leg-<leg>-outcome` with the pytest step outcome when it finishes. Job
     outputs of a matrix job only keep the last leg that finished, so they can
     hide a failed leg behind a later passing one; these files cannot.
+
+    Artifact and file names carry the run attempt (`-a<N>` / `.a<N>.`), because
+    a failed-only rerun keeps the earlier attempt's artifacts in the same run
+    and download-artifact fetches every match. For each leg only the records
+    from its newest attempt count, so a stale attempt-1 `outcome=cancelled`
+    never overrides the rerun's result, while legs that passed on an earlier
+    attempt and were not rerun keep their own newest record. Files without an
+    attempt marker (older runs) count as attempt 1.
     """
-    records: dict[str, dict[str, str]] = {}
+    found: dict[str, dict[int, dict[str, str]]] = {}
     root = Path(legs_dir)
     if not root.is_dir():
-        return records
+        return {}
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix not in (".started", ".outcome"):
+        if not p.is_file():
             continue
-        leg = p.name[: -len(p.suffix)]
-        rec = records.setdefault(leg, {"started": "", "outcome": ""})
-        if p.suffix == ".started":
+        m = LEG_RECORD_RE.match(p.name)
+        if not m:
+            continue
+        leg = m.group("leg")
+        attempt = int(m.group("attempt") or "1")
+        rec = found.setdefault(leg, {}).setdefault(attempt, {"started": "", "outcome": ""})
+        if m.group("kind") == "started":
             rec["started"] = "true"
         else:
             outcome = ""
@@ -389,6 +405,9 @@ def load_leg_records(legs_dir: str | Path) -> dict[str, dict[str, str]]:
                 if line.startswith("outcome="):
                     outcome = line.split("=", 1)[1].strip()
             rec["outcome"] = outcome or "unknown"
+    records: dict[str, dict[str, str]] = {}
+    for leg, by_attempt in found.items():
+        records[leg] = by_attempt[max(by_attempt)]
     return records
 
 
@@ -463,13 +482,21 @@ def judge_os_legs(
             continue
         if unstarted:
             names = ", ".join(unstarted)
-            if defer_unavailable and not dl_failed_or_missing_on_success(dl, res):
+            outputs = info.get("outputs") if isinstance(info.get("outputs"), dict) else {}
+            job_started = parse_bool(str(outputs.get("started") or ""), default=False)
+            # A job that failed, or whose runner started, but left no record for a
+            # leg is not "runner unavailable": fail closed even when the download
+            # succeeded and defer_unavailable is true. Only a leg that never
+            # started (cancelled / queued out before start) may defer.
+            lost_records = res == "failure" or job_started
+            if defer_unavailable and not lost_records and not dl_failed_or_missing_on_success(dl, res):
                 msg = f"{job}: leg(s) never started ({names}; result={res or 'unknown'}); deferred to off-peak OS schedule"
                 notices.append(msg)
                 rows.append((job, "deferred", f"never started: {names}"))
             else:
                 why = f"download_outcome={dl}" if (dl and dl not in ("success", "skipped")) else (
-                    f"result={res} with missing leg records" if (defer_unavailable and res == "success") else "defer_unavailable=false"
+                    f"result={res or 'unknown'}, started={str(job_started).lower()}, missing leg records"
+                    if (defer_unavailable and lost_records) else "defer_unavailable=false"
                 )
                 msg = f"{job}: leg(s) missing records ({names}; {why})"
                 errors.append(msg)

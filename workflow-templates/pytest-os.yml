@@ -47,11 +47,17 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: read
+  pull-requests: read
 
 jobs:
   pytest_os:
     permissions:
       contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     uses: si4ai/.github/.github/workflows/pytest_os.yml@<PINNED_SHA>
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}

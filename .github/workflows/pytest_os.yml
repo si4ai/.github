@@ -215,7 +215,7 @@ jobs:
       ((inputs.preselected && (inputs.pre_run_windows == '' || inputs.pre_run_windows == 'true')) ||
       (!inputs.preselected && (needs.select.result != 'success' || needs.select.outputs.run_windows == 'true')))
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     continue-on-error: ${{ inputs.defer_unavailable }}
     permissions:
       contents: read
@@ -243,13 +243,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
-          printf 'started=true\nleg=%s\n' "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.started"
+          printf 'started=true\nleg=%s\n' "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.a$GITHUB_RUN_ATTEMPT.started"
       - name: upload leg started
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-started
-          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.started
+          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-started-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.a${{ github.run_attempt }}.started
           if-no-files-found: error
           retention-days: 1
       - name: Fail when select failed
@@ -346,13 +346,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
           if [ "${REUSED:-}" = "true" ]; then OUTCOME=success; fi
-          printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.outcome"
+          printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.a$GITHUB_RUN_ATTEMPT.outcome"
       - name: upload leg outcome
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-outcome
-          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.outcome
+          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-outcome-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.a${{ github.run_attempt }}.outcome
           if-no-files-found: error
           retention-days: 1
 
@@ -391,13 +391,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
-          printf 'started=true\nleg=%s\n' "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.started"
+          printf 'started=true\nleg=%s\n' "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.a$GITHUB_RUN_ATTEMPT.started"
       - name: upload leg started
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-started
-          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.started
+          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-started-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.a${{ github.run_attempt }}.started
           if-no-files-found: error
           retention-days: 1
       - name: Fail when select failed
@@ -494,13 +494,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
           if [ "${REUSED:-}" = "true" ]; then OUTCOME=success; fi
-          printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.outcome"
+          printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.a$GITHUB_RUN_ATTEMPT.outcome"
       - name: upload leg outcome
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-outcome
-          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.outcome
+          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-outcome-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.a${{ github.run_attempt }}.outcome
           if-no-files-found: error
           retention-days: 1
 
@@ -539,13 +539,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
-          printf 'started=true\nleg=%s\n' "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.started"
+          printf 'started=true\nleg=%s\n' "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.a$GITHUB_RUN_ATTEMPT.started"
       - name: upload leg started
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-started
-          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.started
+          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-started-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.a${{ github.run_attempt }}.started
           if-no-files-found: error
           retention-days: 1
       - name: Fail when select failed
@@ -642,13 +642,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/os-legs"
           if [ "${REUSED:-}" = "true" ]; then OUTCOME=success; fi
-          printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.outcome"
+          printf 'outcome=%s\nleg=%s\n' "${OUTCOME:-skipped}" "$LEG" > "$RUNNER_TEMP/os-legs/${LEG}.a$GITHUB_RUN_ATTEMPT.outcome"
       - name: upload leg outcome
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-outcome
-          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.outcome
+          name: os-leg-${{ matrix.os }}-${{ matrix.python-version }}-outcome-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/os-legs/${{ matrix.os }}-${{ matrix.python-version }}.a${{ github.run_attempt }}.outcome
           if-no-files-found: error
           retention-days: 1
 

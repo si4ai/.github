@@ -675,14 +675,23 @@ def newest_conclusive(runs: list[dict], job: str) -> dict | None:
     return max(rows, key=lambda r: (r.get("completed_at") or "", int(r.get("id") or 0)))
 
 
+# Caller job ids that call ci-core.yml: core in product repos, core_fixture
+# in si4ai/.github. Only these prefixes may qualify a reusable-workflow job name.
+CORE_CALLER_JOBS: tuple[str, ...] = ("core", "core_fixture")
+
+
 def job_name_matches(name: str, job: str) -> bool:
-    """The exact job name, a reusable-workflow job (caller / job), or legacy child (job / child)."""
+    """The exact job name, a ci-core job (core / job or core_fixture / job), or legacy child (job / child).
+
+    An unrelated prefix / job name, with any other caller prefix, does not match.
+    """
     name = (name or "").strip()
     job = (job or "").strip()
     if not name or not job:
         return False
-    last = name.rsplit(" / ", 1)[-1].strip()
-    return name == job or last == job or name.startswith(job + " / ")
+    if name == job or name.startswith(job + " / "):
+        return True
+    return any(name == f"{caller} / {job}" for caller in CORE_CALLER_JOBS)
 
 
 def reusable_child(name: str, job: str) -> str:
