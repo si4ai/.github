@@ -246,7 +246,7 @@ class TestChangelogGenerate(unittest.TestCase):
 
     def test_rco_scan_json_and_auto_manifest_and_json_output(self) -> None:
         repo = _init_sample_repo(self.tmp)
-        model_dir = repo / "models" / "rco_suspects"
+        model_dir = repo / "src" / "rco" / "models" / "rco_suspects"
         model_dir.mkdir(parents=True)
         manifest_bytes = json.dumps(
             {
@@ -304,6 +304,37 @@ class TestChangelogGenerate(unittest.TestCase):
         self.assertEqual(bundles[0]["artifact_id"], "v0004")
         self.assertEqual(bundles[0]["manifest_sha256"], expected_sha)
         self.assertEqual(bundles[0]["mode"], "shadow")
+
+    def test_auto_manifest_discovery_only_scans_packaged_sources(self) -> None:
+        repo = _init_sample_repo(self.tmp)
+
+        def put(rel: str, name: str) -> None:
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps({"classifier": name, "version": "v0001", "mode": "shadow"}),
+                encoding="utf-8",
+            )
+
+        put("src/sample_pkg/models/shipped/v0001/manifest.json", "shipped")
+        put("flat_pkg/models/flat/v0001/manifest.json", "flat")
+        (repo / "flat_pkg" / "__init__.py").write_text("", encoding="utf-8")
+
+        ignored = (
+            "tests", "test", "fixtures", ".hc", ".rco", "artifacts",
+            "dist", "build", "node_modules", ".venv",
+        )
+        for directory in ignored:
+            put(directory + "/sample/v0001/manifest.json", "ignored_" + directory)
+            (repo / directory / "__init__.py").write_text("", encoding="utf-8")
+            put("src/sample_pkg/" + directory + "/sample/manifest.json", "nested_" + directory)
+            put("flat_pkg/" + directory + "/sample/manifest.json", "flat_ignored_" + directory)
+        put("state/scratch/manifest.json", "scratch")
+        put("models/loose/manifest.json", "loose")
+        put("manifest.json", "root")
+
+        bundles = cg.scan_repo_classifier_manifests(repo)
+        self.assertEqual([b["name"] for b in bundles], ["flat", "shipped"])
 
     def test_si4ai_cli_changelog_dispatch_offline(self) -> None:
         repo = _init_sample_repo(self.tmp)

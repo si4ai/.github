@@ -77,13 +77,19 @@ VERSION_TOKEN_RE = re.compile(r"\b(\d+\.\d+\.\d+(?:[a-zA-Z0-9._-]*)?)\b")
 
 SKIP_SCAN_DIRS = {
     ".git",
+    ".hc",
+    ".rco",
     ".venv",
     "venv",
     "node_modules",
     "__pycache__",
+    "artifacts",
     "dist",
     "build",
     "tests",
+    "test",
+    "fixtures",
+    "fixture",
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
@@ -462,38 +468,54 @@ def detect_tool_version(cmd: list[str], dist_name: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _skip_manifest_dir(name: str) -> bool:
+    return name in SKIP_SCAN_DIRS or name.startswith(".") or name.endswith(".egg-info")
+
+
 def scan_repo_classifier_manifests(repo_dir: Path) -> list[dict[str, str]]:
+    """discover classifier manifests only in src/ and repo-root python packages."""
     found: list[dict[str, str]] = []
     if not repo_dir.is_dir():
         return found
-    for root, dirs, files in os.walk(repo_dir):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_SCAN_DIRS)
-        for fname in sorted(files):
-            lower = fname.lower()
-            if not (lower.endswith(".json") and "manifest" in lower):
-                continue
-            fpath = Path(root) / fname
-            try:
-                raw_bytes = fpath.read_bytes()
-                data = json.loads(raw_bytes.decode("utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            if not (MANIFEST_MARKER_KEYS & set(data.keys())):
-                continue
-            sha = data.get("manifest_sha256")
-            if not isinstance(sha, str) or not sha.strip():
-                sha = hashlib.sha256(raw_bytes).hexdigest()
-            entry = _normalize_classifier_entry(
-                {
-                    "name": data.get("classifier") or data.get("pack") or data.get("name"),
-                    "artifact_id": data.get("artifact_id") or data.get("bundle_id") or data.get("version"),
-                    "manifest_sha256": sha,
-                    "mode": data.get("mode") or data.get("classifier_mode"),
-                }
-            )
-            found.append(entry)
+    try:
+        roots = sorted(
+            p for p in repo_dir.iterdir()
+            if p.is_dir()
+            and not p.is_symlink()
+            and not _skip_manifest_dir(p.name)
+            and (p.name == "src" or (p / "__init__.py").is_file())
+        )
+    except OSError:
+        return found
+    for scan_root in roots:
+        for root, dirs, files in os.walk(scan_root):
+            dirs[:] = sorted(d for d in dirs if not _skip_manifest_dir(d))
+            for fname in sorted(files):
+                lower = fname.lower()
+                if not (lower.endswith(".json") and "manifest" in lower):
+                    continue
+                fpath = Path(root) / fname
+                try:
+                    raw_bytes = fpath.read_bytes()
+                    data = json.loads(raw_bytes.decode("utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if not (MANIFEST_MARKER_KEYS & set(data.keys())):
+                    continue
+                sha = data.get("manifest_sha256")
+                if not isinstance(sha, str) or not sha.strip():
+                    sha = hashlib.sha256(raw_bytes).hexdigest()
+                entry = _normalize_classifier_entry(
+                    {
+                        "name": data.get("classifier") or data.get("pack") or data.get("name"),
+                        "artifact_id": data.get("artifact_id") or data.get("bundle_id") or data.get("version"),
+                        "manifest_sha256": sha,
+                        "mode": data.get("mode") or data.get("classifier_mode"),
+                    }
+                )
+                found.append(entry)
     return found
 
 
@@ -820,7 +842,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-collect",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="auto-collect missing rco/hc versions and repo classifier manifests (default: on)",
+        help="auto-collect missing rco/hc versions and classifier manifests from src/ and repo-root packages (default: on)",
     )
     parser.add_argument(
         "--write",
