@@ -12,6 +12,7 @@
 across
 add
 address
+adjacent  # check_hygiene: ordinary english word
 admin
 after
 against
@@ -35,8 +36,10 @@ async
 auditor  # check_hygiene: si4ai desk role
 auth
 aws
+balanced  # check_hygiene: ordinary english word
 base
 before
+behavior  # check_hygiene: ordinary english word
 below
 between
 body
@@ -49,6 +52,7 @@ brief
 briefed
 briefings
 briefs
+budget  # check_hygiene: ordinary english word
 build
 builder  # check_hygiene: si4ai desk role
 bump
@@ -56,6 +60,8 @@ but
 by
 cache
 call
+callable  # check_hygiene: python standard library type
+can  # check_hygiene: ordinary english word
 card
 cards
 case
@@ -71,6 +77,7 @@ claims
 class
 classifier  # check_hygiene: ML/hc domain term
 clean
+clear  # check_hygiene: ordinary english word
 client
 clip
 close
@@ -91,6 +98,7 @@ connection
 constants
 cop
 correct
+could  # check_hygiene: ordinary english word
 count
 counts
 cplusplus
@@ -99,13 +107,17 @@ create
 csharp
 css
 cursor
+customer  # check_hygiene: ordinary english word
 cut
+cycle  # check_hygiene: ordinary english word
 daemon  # check_hygiene: system service term
+daily  # check_hygiene: ordinary english word
 data
 db
 default
 delete
 dependabot
+deploy  # check_hygiene: ordinary english word
 depth
 design
 desk
@@ -131,6 +143,7 @@ errors
 every
 evidence
 example
+exception  # check_hygiene: python standard library type
 expect
 fail
 false
@@ -182,6 +195,7 @@ https
 hygiene  # check_hygiene: si4ai check name
 install
 into
+invoice  # check_hygiene: ordinary english word
 issue
 issues
 item
@@ -219,12 +233,14 @@ lock
 log
 loop
 loops
+lower  # check_hygiene: ordinary english word
 mail
 main
 make
 manifest  # check_hygiene: package/export metadata term
 mark
 markdown
+marketing  # check_hygiene: ordinary english word
 measure
 merge  # check_hygiene: git/vcs term
 message
@@ -256,6 +272,7 @@ one
 only
 open
 opened
+operations  # check_hygiene: ordinary english word
 option
 options
 ord
@@ -283,12 +300,14 @@ php
 placeholder
 plan
 plans
+please  # check_hygiene: ordinary english word
 podfile
 poll
 popen  # check_hygiene: Python subprocess.Popen symbol
 port
 power
 powershell
+precision  # check_hygiene: ordinary english word
 preflight  # check_hygiene: release/validator phase name
 print
 private
@@ -302,6 +321,7 @@ push
 pytest  # check_hygiene: Python test runner name
 python
 query
+queue  # check_hygiene: python standard library type
 rakefile
 read
 readme
@@ -313,12 +333,15 @@ refuse
 regression
 release  # check_hygiene: si4ai desk role and workflow term
 render
+replace  # check_hygiene: ordinary english word
 reply
 report
 request
 requests
 require
+research  # check_hygiene: ordinary english word
 reset
+resolve  # check_hygiene: ordinary english word
 resolver
 response
 result
@@ -347,6 +370,7 @@ script
 see
 select
 send
+sequence  # check_hygiene: python standard library type
 session
 set
 several
@@ -363,6 +387,7 @@ sources
 speech
 sql
 start
+static  # check_hygiene: ordinary english word
 status
 still
 stop
@@ -373,6 +398,7 @@ such
 summary
 swift
 sync
+system  # check_hygiene: ordinary english word
 table
 tables
 tag
@@ -406,6 +432,7 @@ tokens
 tool
 tools
 top
+topic  # check_hygiene: ordinary english word
 trail
 tree
 true
@@ -438,6 +465,7 @@ version
 via
 view
 wait
+wake  # check_hygiene: ordinary english word
 wall
 want
 warm
