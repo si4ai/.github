@@ -156,6 +156,7 @@ class HelperCase(unittest.TestCase):
         env["GH_TOKEN"] = "test"
         env["FAKE_GH_STATE"] = str(self.state)
         env["FAKE_GH_LOG"] = str(self.log)
+        env["AED_TELEMETRY_PATH"] = "off"
         env.update(extra)
         return subprocess.run([sys.executable, "-m", "si4ai_cli", *args], cwd=str(cwd or self.tmp),
                               env=env, capture_output=True, text=True, timeout=120)

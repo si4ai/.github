@@ -308,3 +308,18 @@ Each verb passes its arguments to the wrapped script unchanged.
   `tool=<ship|validate> version=<cli version> head_sha=<sha>`. `head_sha`
   is HEAD of the git checkout in the working directory, else HEAD of the
   si4ai/.github checkout, else `none`. The line holds nothing else.
+
+- Local telemetry: each `si4ai` invocation appends one JSON line to
+  `${XDG_STATE_HOME:-~/.local/state}/aed/telemetry.jsonl` (Windows:
+  `%LOCALAPPDATA%\aed\telemetry.jsonl`, fallback
+  `~/.local/state/aed/telemetry.jsonl`). Set `AED_TELEMETRY_PATH=off` (or
+  `0`, `false`, `none`) to disable it, or set it to a path to write there
+  instead (the first non-empty entry separated by the platform path separator).
+  Records contain `ts`, `tool`, `tool_version`, `cmd`, `exit_code`,
+  `duration_ms`, `shown_bytes`, `raw_bytes`, `agent` and `host`.
+  `cmd` contains only known command names, never arguments or options.
+  `agent` comes from `AED_AGENT`, then `MILL_DESK`, or is empty.
+  Byte counts cover output written directly by `si4ai`; wrapped scripts
+  inherit stdout, and their output is not counted. Records stay local and
+  are not sent anywhere. Telemetry write failures are ignored and do not
+  change output or the exit code.

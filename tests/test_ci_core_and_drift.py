@@ -339,7 +339,7 @@ class TestCiCanary(unittest.TestCase):
             self.assertIn("GREEN", ci_canary.format_markdown(rep))
 
     def test_si4ai_cli_check_drift_and_canary_help(self) -> None:
-        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), MILL_TW_WATCH="test", GH_TOKEN="test")
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), MILL_TW_WATCH="test", GH_TOKEN="test", AED_TELEMETRY_PATH="off")
         for sub in ("check-drift", "canary"):
             p = subprocess.run(
                 [sys.executable, "-m", "si4ai_cli", "ci", sub, "--help"],
