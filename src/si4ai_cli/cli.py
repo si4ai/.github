@@ -21,16 +21,15 @@ SCRIPTS = {
     ("validate", "post"): "validator_post.py",
 }
 ROLE_RE = re.compile(r"^si4ai-([a-z0-9][a-z0-9-]*)\[bot\]$")
-USAGE = """usage: si4ai ship [release_ship.py args...]
-       si4ai validate preflight [validator_preflight.py args...]
-       si4ai validate post [validator_post.py args...]
-       si4ai ci triage|check-drift|canary [options...]
+USAGE = """usage: si4ai ship|validate preflight|post [args...]
+       si4ai ci triage|check-drift|canary|wait|bump-pin [options...]
+       si4ai pr status [<pr>] [options...]
 
-si4ai ship      run tools/release_ship.py (shared release phases)
-si4ai validate  run tools/validator_preflight.py or tools/validator_post.py
-si4ai ci        run CI tools (triage, check-drift, canary)
+GitHub helpers (compact Markdown by default; --format json for scripts):
+  si4ai ci wait <pr|run>   wait for CI silently, then summarize (+triage on failure)
+  si4ai pr status [<pr>]   one compact PR summary instead of gh pr view/checks
+  si4ai ci bump-pin <sha>  bump the si4ai/.github pin across workflow files
 """
-
 
 class CliError(Exception):
     """A loud, actionable failure before the wrapped tool runs."""
@@ -135,17 +134,23 @@ def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
     if argv and argv[0] == "ship":
         return "ship", find_tools() / SCRIPTS[("ship",)], argv[1:]
     if argv and argv[0] == "ci":
-        ci_map = {"triage": "ci_triage.py", "check-drift": "check_drift.py", "canary": "ci_canary.py"}
+        ci_map = {"triage": "ci_triage.py", "check-drift": "check_drift.py", "canary": "ci_canary.py", "wait": "gh_helper.py", "bump-pin": "gh_helper.py"}
         rest = argv[1:]
         if not rest or rest[0] in ("-h", "--help"):
-            print(USAGE + "\nci steps: triage, check-drift, canary (all support --json)")
+            print(USAGE + "ci steps: triage, check-drift, canary, wait, bump-pin (--help each; all support --json or --format json)")
             receipt("ci")
             return 0
         if rest[0] not in ci_map:
             near = difflib.get_close_matches(rest[0], list(ci_map), n=1)
             hint = f" Did you mean '{near[0]}'?" if near else ""
             raise CliError(f"si4ai ci: expected {', '.join(ci_map)}, got {rest[0]}.{hint}")
-        return "ci", find_tools() / ci_map[rest[0]], (rest if rest[0] == "triage" else rest[1:])
+        keep = rest[0] in ("triage", "wait", "bump-pin")  # these scripts dispatch on their step name
+        return "ci", find_tools() / ci_map[rest[0]], (rest if keep else rest[1:])
+    if argv and argv[0] == "pr":
+        rest = argv[1:]
+        if rest and rest[0] not in ("status", "-h", "--help"):
+            raise CliError(f"si4ai pr: expected status, got {rest[0]}. Try: si4ai pr status --help")
+        return "pr", find_tools() / "gh_helper.py", (["status", *rest[1:]] if rest[:1] == ["status"] else ["status", "--help"])
     if argv and argv[0] == "validate":
         rest = argv[1:]
         if rest and rest[0] in ("preflight", "post"):
@@ -158,7 +163,7 @@ def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
         got = rest[0] if rest else "(none)"
         raise CliError(f"si4ai validate: expected preflight or post, got {got}.\n{USAGE}")
     got = argv[0] if argv else "(none)"
-    raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship, validate and ci.\n{USAGE}")
+    raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship, validate, ci and pr.\n{USAGE}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -166,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(USAGE, file=sys.stdout if args else sys.stderr)
         return 0 if args else 2
-    tool = args[0] if args[0] in ("ship", "validate", "ci") else ""
+    tool = args[0] if args[0] in ("ship", "validate", "ci", "pr") else ""
     try:
         resolved = resolve(args)
         if isinstance(resolved, int):
