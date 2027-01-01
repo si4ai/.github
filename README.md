@@ -17,7 +17,7 @@ Bugs and requests: https://github.com/si4ai/.github/issues
 | `.github/workflows/rulesets_sync.yml`, `tools/rulesets/` | Shared repo rulesets: release, main and tag templates plus one override file per repo, applied by `tools/rulesets_sync.py` (dry run by default, never deletes). Needs the same GitHub App token as `release_queue.yml`. See `docs/rulesets-sync.md`. |
 | `.github/pull_request_template.md` | Org-default PR template (brief, claims, evidence, done check, risks, changelog). GitHub uses it for any repo that has no template of its own. |
 | `.github/actions/reuse-pass`, `.github/actions/reuse-key` | Composite actions: skip a test job only when an identical run already passed (`tools/reuse_pass.py`). See `docs/reuse-pass.md`. |
-| `tools/` | The scripts the workflows run. |
+| `tools/` | The scripts the workflows run, including `tools/changelog_generate.py` (`si4ai changelog`) for shared `CHANGELOG.md` generation with per-release `rco` security scan and `hc` classifier artifact provenance. |
 | `tests/` | Fixture tests for those scripts; `ci.yml` runs them. |
 | `docs/release-flow.md` | How work reaches main: a release branch per release, CI as the gate on each merge onto it, one validator Pass on the whole branch before the fold into main. |
 | `docs/ci-setup.md` | How CI is wired: the path map and job-level skips, selected tests, Windows on merges into main, pins, rulesets and the merge queue, and the gate under trial. |

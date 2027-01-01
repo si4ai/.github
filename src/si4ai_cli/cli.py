@@ -15,20 +15,17 @@ from pathlib import Path
 
 VERSION = "0.1.0"
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
-SCRIPTS = {
-    ("ship",): "release_ship.py",
-    ("validate", "preflight"): "validator_preflight.py",
-    ("validate", "post"): "validator_post.py",
-}
+SCRIPTS = {("ship",): "release_ship.py", ("changelog",): "changelog_generate.py", ("validate", "preflight"): "validator_preflight.py", ("validate", "post"): "validator_post.py"}
 ROLE_RE = re.compile(r"^si4ai-([a-z0-9][a-z0-9-]*)\[bot\]$")
-USAGE = """usage: si4ai ship|validate preflight|post [args...]
+USAGE = """usage: si4ai ship|changelog|validate preflight|post [args...]
        si4ai ci triage|check-drift|canary|wait|bump-pin [options...]
        si4ai pr status [<pr>] [options...]
 
-GitHub helpers (compact Markdown by default; --format json for scripts):
-  si4ai ci wait <pr|run>   wait for CI silently, then summarize (+triage on failure)
-  si4ai pr status [<pr>]   one compact PR summary instead of gh pr view/checks
+Helpers (Markdown by default; --format json for scripts):
+  si4ai ci wait <pr|run>   wait for CI silently, then summarize (+triage)
+  si4ai pr status [<pr>]   one compact PR summary
   si4ai ci bump-pin <sha>  bump the si4ai/.github pin across workflow files
+  si4ai changelog          generate/verify CHANGELOG.md with security provenance
 """
 
 class CliError(Exception):
@@ -131,8 +128,8 @@ def command_for(script: Path, args: list[str], env: dict[str, str], help_only: b
 
 
 def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
-    if argv and argv[0] == "ship":
-        return "ship", find_tools() / SCRIPTS[("ship",)], argv[1:]
+    if argv and argv[0] in ("ship", "changelog"):
+        return argv[0], find_tools() / SCRIPTS[(argv[0],)], argv[1:]
     if argv and argv[0] == "ci":
         ci_map = {"triage": "ci_triage.py", "check-drift": "check_drift.py", "canary": "ci_canary.py", "wait": "gh_helper.py", "bump-pin": "gh_helper.py"}
         rest = argv[1:]
@@ -163,7 +160,7 @@ def resolve(argv: list[str]) -> tuple[str, Path, list[str]] | int:
         got = rest[0] if rest else "(none)"
         raise CliError(f"si4ai validate: expected preflight or post, got {got}.\n{USAGE}")
     got = argv[0] if argv else "(none)"
-    raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship, validate, ci and pr.\n{USAGE}")
+    raise CliError(f"si4ai: unknown or missing verb {got}; v1 has ship, validate, ci, pr and changelog.\n{USAGE}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(USAGE, file=sys.stdout if args else sys.stderr)
         return 0 if args else 2
-    tool = args[0] if args[0] in ("ship", "validate", "ci", "pr") else ""
+    tool = args[0] if args[0] in ("ship", "validate", "ci", "pr", "changelog") else ""
     try:
         resolved = resolve(args)
         if isinstance(resolved, int):
@@ -181,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             raise CliError(f"si4ai: {script.name} is missing from the shared tools/. Reinstall editably.")
         help_only = any(a in ("-h", "--help") for a in rest)
         env = dict(os.environ)
-        if not help_only:
+        if not help_only and (tool != "changelog" or "--fetch-prs" in rest):
             mint_token(env)
         cmd = command_for(script, rest, env, help_only)
         code = subprocess.run(cmd, env=env, check=False).returncode

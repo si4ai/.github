@@ -353,7 +353,23 @@ differ, listed in each repo's `ci/gate.toml`.
 - **Ship preflight.** `si4ai ship preflight` runs the deterministic
   drift check (`si4ai ci check-drift`) and fails closed on any drift.
   There is no bypass flag. The compact preflight line prints the drift
-  result.
+  result and the `CHANGELOG.md` status (`ok`, `unstamped`, or `missing`).
+- **Shared changelog & security provenance.** Before opening the bump PR,
+  stamp `CHANGELOG.md` with `si4ai changelog --repo <checkout> --version <ver> --write`
+  (passing `--security-json` and/or `--rco-scan-json` when scan and
+  artifact provenance files are produced). `si4ai changelog` creates
+  `CHANGELOG.md` if missing, replaces an existing `## Unreleased` or
+  `## TBD (upcoming)` block cleanly, prepends above prior stamped releases,
+  and is idempotent on re-run. Every stamped `## <version> - <YYYY-MM-DD>`
+  entry includes a `### security & provenance` block recording:
+  1. `rco` security scan version, outcome, finding counts, and exact scan
+     classifier artifacts (name, artifact ID, manifest SHA-256, mode).
+  2. `hc` / `hc-runtime` version, bundle signature/manifest verification
+     status, and shipped/referenced classifier bundles (name, artifact ID,
+     manifest SHA-256, mode).
+  Unavailable fields are emitted explicitly as `not recorded` or `none`.
+  Verify at bump time with `si4ai changelog --repo <checkout> --version <ver> --check`
+  or `si4ai ship bump-pr --require-changelog`.
 - **Release tag.** The current template `workflow-templates/release.yml`
   does not call `ci.yml` at the tag: `release_build.yml` proves
   `ci_gate` already passed on this tree (`ci_check: passed`) and reruns
