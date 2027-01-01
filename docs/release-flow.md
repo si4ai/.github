@@ -8,55 +8,120 @@ Tag, publish and install stay in each repo's own ship docs.
 
 ## End-to-end pipeline diagram
 
-This diagram shows the shared pipeline merged in si4ai/.github at
-`1478f5fb`. `agent-efficiency-dashboard` uses it on `main`;
-`hybrid-classifier`, `repo-context-optimizer`, `md2xarticle` and
-`the-mill` are **pending** Validator central sign-off for `ci-core.yml`.
-See [ci-setup.md](ci-setup.md).
+These diagrams show the shared pipeline merged in si4ai/.github at
+`643eeed1`. `agent-efficiency-dashboard`, `hybrid-classifier` and
+`repo-context-optimizer` use the shared CI stack on `main`. `the-mill`
+uses it on `release/0.9.7` and `md2xarticle` on `release/0.2.1`; their
+`main` branches keep the older callers until those release branches fold.
+Each product repo pins its own shared-workflow commit. See
+[ci-setup.md](ci-setup.md).
+
+### Shared CI
 
 ```mermaid
 flowchart TD
-    PR[open or sync PR] --> CALL[thin repo ci.yml calls shared ci-core.yml]
-    PR --> PRT[separate pr_text.yml: pr_text / event]
-    PR_EDIT[PR title or body edited] --> PRT
-    CALL --> SELECT[select: gate_plan.py plan + check_pins + check_drift]
-    CALL --> PRE[fast pre-CI: strict hygiene + hidden_code]
-    SELECT --> REUSE[reuse v2: job, input_hash, os, Python minor version, scope]
-    REUSE -->|hit| COREGATE[core_gate: verifies plan and reuse via API]
+    PR["open or sync PR"] --> CALL["thin repo ci.yml calls shared ci-core.yml"]
+    PR --> PRT["separate pr_text.yml: pr_text / event"]
+    PR_EDIT["PR title or body edited"] --> PRT
+    CALL --> SELECT["select: gate_plan.py plan + check_pins + check_drift"]
+    CALL --> PRE["fast pre-CI: strict hygiene + hidden_code"]
+    SELECT --> REUSE["reuse v2: job, input_hash, os, Python minor version, scope"]
+    REUSE -->|hit| COREGATE["core_gate: verifies plan and reuse via API"]
     REUSE -->|miss| HEAVY
     PRE -->|pass| HEAVY
     PRE -->|fail| COREGATE
-    HEAVY[Linux pytest 3.10 or full 3.10/3.11/3.13 matrix, codeql_python, codeql_actions, pack]
-    REUSE -->|Windows planned and miss| WIN[ci-core pytest_windows]
+    HEAVY["Linux pytest 3.10 or full 3.10/3.11/3.13 matrix, codeql_python, codeql_actions, pack"]
+    REUSE -->|Windows planned and miss| WIN["ci-core pytest_windows"]
     PRE -->|pass, Windows planned| WIN
-    WIN -->|tests passed| WINKEY[Record Windows reuse key]
+    WIN -->|tests passed| WINKEY["Record Windows reuse key"]
     WINKEY --> COREGATE
     HEAVY --> COREGATE
-    SELECT --> LIGHT[actionlint and validator when planned]
+    SELECT --> LIGHT["actionlint and validator when planned"]
     LIGHT --> COREGATE
-    COREGATE --> CUSTOM[Repo-specific suites when planned and pre-CI passed: sql_book, SPIN protocol_conformance, readme_ledger, offline]
-    CUSTOM --> GATE[ci_gate in the caller]
+    COREGATE --> CUSTOM["Repo-specific suites when planned and pre-CI passed: sql_book, SPIN protocol_conformance, readme_ledger, offline"]
+    CUSTOM --> GATE["ci_gate in the caller; merge queue rechecks PR text"]
     COREGATE --> GATE
-    OFFPEAK[off-peak schedule or manual workflow_dispatch] --> MAC[separate non-blocking macos-check and pytest-os workflows]
-    GATE --> MERGE[Merge card onto release branch via merge queue or direct merge]
-    MERGE --> VAL[fold release/X.Y.Z into main after Validator pass]
-    VAL --> MAIN[Push to main: full scope, reuse matching passes]
-    MAIN --> PREFLIGHT[si4ai ship preflight: CI drift fails closed]
-    PREFLIGHT --> TAG[Tag vX.Y.Z on passed main]
-    TAG --> REL[release_build.yml: ci_check=passed proves ci_gate passed on exact tree, zero test reruns]
-    TAG --> PASSGATE[release_pass_gate.yml: checks Validator Pass]
-    REL --> PYPI[Repo release.yml publish_pypi: digest-pinned actions/publish-pypi]
+    OFFPEAK["daily off-peak schedule or manual workflow_dispatch"] --> OS["separate non-blocking pytest-os.yml calls pytest_os.yml"]
+    OS --> OSR["Windows, macOS and Linux ARM64"]
+    OSR --> OSGATE["os_gate; outside ci_gate and rulesets"]
+    GATE --> MERGE["Builder merges card onto release branch via merge queue or direct merge"]
+    PRT --> MERGE
+```
+
+### Release and handoffs
+
+Every handoff between desks is an explicit AWS mill mail
+(`mill send` or `mill reply`).
+
+```mermaid
+flowchart TD
+    AGREE["human agrees the release lineup"] --> CUT["Release cuts release/X.Y.Z"]
+    CUT --> BUILD["Builder merges card PRs onto the release branch through shared CI"]
+    BUILD --> HANDOFF["Builder mails the green release-branch head to Validator, remeasure desk and Release"]
+    HANDOFF --> VAL["Validator independent Pass: pytest, CI, wheel/twine, SPIN, merge gate"]
+    HANDOFF -->|the-mill installed rc, rco| GM["Gardener: Loop-1 agent UX remeasure"]
+    HANDOFF -->|aed| AM["Auditor: dogfood aed"]
+    HANDOFF -->|hc| BM["Boxwatch: dogfood hc on real classifier packs"]
+    VAL -->|Pass| READY["Release: confirmed release branch"]
+    GM -->|GO| READY
+    AM -->|no blocker| READY
+    BM -->|no blocker| READY
+    GM -->|HOLD| BUILD
+    AM -->|HOLD| BUILD
+    BM -->|HOLD| BUILD
+    READY --> STAMP["Release bumps version and stamps CHANGELOG.md with si4ai changelog: rco security scan + classifier provenance"]
+    STAMP --> FOLD["Release folds release/X.Y.Z into main after Validator Pass"]
+    FOLD --> MAIN["Push to main: full scope, reuse matching passes"]
+    MAIN --> PREFLIGHT["si4ai ship preflight: CI drift fails closed"]
+    PREFLIGHT --> TAG["Release tags vX.Y.Z on passed main"]
+    TAG --> REL["release_build.yml: ci_check=passed proves ci_gate passed on exact tree, zero test reruns"]
+    TAG --> PASSGATE["release_pass_gate.yml: checks Validator Pass"]
+    REL --> PYPI["Repo release.yml publish_pypi: digest-pinned actions/publish-pypi"]
     PASSGATE --> PYPI
-    PYPI --> INSTALL[Host installs: aws-mill, box, desktop host + canonical skill copies]
-    INSTALL --> CLOSE[Gardener remeasure or Release closes shipped cards]
+    PYPI --> PUB["Release: GitHub Release and host installs"]
+    PUB --> POST["Release announces by AWS mill mail and closes non-remeasured shipped cards"]
+    PUB --> POSTA["Auditor: upgrade aed on the shared box and remeasure outcomes"]
+    PUB --> POSTH["Boxwatch: switch to new hc and dogfood real classifier packs"]
+    GM -->|GO| GC["Gardener closes remeasured the-mill and rco cards"]
+    POSTA -->|verified| AC["Auditor closes verified aed cards"]
+    POSTA -->|regression| BUILD
+    POSTH -->|bugs or regressions| BUILD
 ```
 
 The fold into `main` and the post-merge push run the same CI as the pull
 request above, with the full Python matrix. Release and Auditor give input
 on the pipeline from their own roles; Validator gives the final pass.
-For this CI migration, Validator first signs off on the central
-si4ai/.github changes, then runs its normal pass on each migrated product
-repo that has not been validated.
+
+## Roles, approvals and mail handoffs
+
+Once the human agrees to a release lineup, the desks run that release
+without further intermediate approvals: queue and merge green PRs, resolve
+merge conflicts and CI failures, hand the finished branch to the repo's
+remeasure desk, and hold the release to fix remeasure issues when Release
+has not started. New schema or index changes still need the human's
+review first.
+
+Send explicit AWS mill mail (`mill send`, or `mill reply` within a
+thread) to the next desk at every transition. Include the repo, branch,
+exact commit SHA and the next action.
+
+| Role | Responsibility |
+| :--- | :--- |
+| Release | cuts release branches, bumps versions, stamps `CHANGELOG.md` with the central generator, folds into `main`, tags, publishes to PyPI and GitHub Releases, and closes non-remeasured shipped cards. |
+| Builder | implements cards, merges them onto the release branch, fixes CI failures and conflicts, and fixes bugs found by verification or remeasures. |
+| Validator | independent Pass: verifies `pytest`, CI, wheel and `twine`, SPIN, and the merge gate for every repo. |
+| Gardener | Loop-1 agent UX remeasures for `the-mill` and `repo-context-optimizer`; closes its remeasured cards on GO. |
+| Auditor | dogfoods `agent-efficiency-dashboard` and runs its post-release outcome remeasure; closes verified shipped `aed` cards or files regressions. |
+| Boxwatch | real-outcome dogfooding and remeasures for `hybrid-classifier` across real classifier packs on each new `hc` release. |
+
+| Transition | AWS mill mail |
+| :--- | :--- |
+| Release cuts `release/X.Y.Z` | Release to Builder: the release branch is ready. |
+| Card PRs are merged and CI is green | Builder to the per-repo remeasure desk, Validator and Release. |
+| validation finished | Validator to the requesting desk and Release: Pass or failure. |
+| remeasure finished | remeasure desk to Release and Builder: GO, or HOLD with the findings. |
+| Release published and installed | Release to the per-repo remeasure desk (`si4ai ship announce`). |
+| Post-release regression | remeasure desk to Builder and Release with the findings. |
 
 ## Name the release first
 
@@ -103,54 +168,53 @@ GitHub-hosted runners are shared org-wide. On the free plan the org can
 run 20 jobs at once across all repos. Keep at most 7 runs per repo in
 flight, except temporarily when the human grants the whole pool.
 
-## macOS checks run outside the blocking pipeline
+## OS checks run outside the blocking pipeline
 
-`pytest_macos` is not part of the blocking gate (`ci_gate` or
-`release.yml`). GitHub's free hosted `macos-latest` (`arm64`) runner
-pool can be congested, and GitHub cancels a queued job after 15 minutes
-when no hosted runner is acquired ("The job was not acquired by Runner
-of type hosted even after multiple attempts"). That cutoff is GitHub's
-and does not depend on the job's own `timeout-minutes: 60`.
+`pytest_macos` and `pytest_linux_arm64` are not part of the blocking gate
+(`ci_gate` or `release.yml`). `ci-core.yml` does not implement either job;
+planning one there fails closed.
 
-A `pytest_macos` job left in the blocking plan stalls release folds and
-PyPI publishing while it waits on that pool. So `pytest_macos` is
-removed from the plan lists in `ci/gate.toml`. The job definition may
-stay in `ci.yml`, unscheduled, or be called from a workflow outside the
-pipeline.
+GitHub's free hosted `macos-latest` (`arm64`) runner pool can be
+congested, and GitHub cancels a queued job after 15 minutes when no
+hosted runner is acquired ("The job was not acquired by Runner of type
+hosted even after multiple attempts"). That cutoff is GitHub's and does
+not depend on the job's own `timeout-minutes: 60`. Moving these checks
+out of the blocking pipeline keeps a slow runner from stalling a release
+fold or a PyPI publish.
 
-### Out-of-pipeline macOS check (`macos-check.yml`)
+### Daily shared OS check (`pytest-os.yml`)
 
-A separate workflow, `.github/workflows/macos-check.yml`, runs the macOS
-tests for the-mill, repo-context-optimizer and md2xarticle. It is not
-required by `ci_gate` or by any branch or tag ruleset, so a red or
-cancelled macOS run never blocks a merge, a fold or a publish.
+Every current and future product repo copies
+[`workflow-templates/pytest-os.yml`](../workflow-templates/pytest-os.yml)
+to `.github/workflows/pytest-os.yml`, alongside the `ci.yml` and
+`pr_text.yml` templates, with all three at the same pinned
+si4ai/.github commit. It calls the reusable
+`.github/workflows/pytest_os.yml` with `daily_os_check: true`.
 
-- **Triggers.** A staggered off-peak nightly `schedule`, when GitHub's
-  free macOS pool is quiet: the-mill at 11:00 UTC (3:00 AM PT), cron
-  `0 11 * * *`; repo-context-optimizer at 11:20 UTC (3:20 AM PT), cron
-  `20 11 * * *`; md2xarticle at 11:40 UTC (3:40 AM PT), cron
-  `40 11 * * *`. A manual `workflow_dispatch` runs it on demand.
-- **Only when needed.** A small pre-check job, `check_needed`, on
-  `ubuntu-latest` reads the earlier `macos-check.yml` runs on `main`
-  through the GitHub API and compares their head sha with the current
-  head sha of `main`. On `schedule`, if that sha already has a
-  successful run, the `macos-latest` job is skipped completely and no
-  macOS runner is used. On `workflow_dispatch`, the pre-check is
-  bypassed and the macOS job always runs.
-- **3-try cap.** On `schedule`, if the unchanged head sha of `main`
-  already has 3 earlier completed runs that ended in failure,
-  cancellation or timeout, the pre-check skips the macOS job
-  (`retry_cap_reached`) instead of retrying every night. A new commit
-  on `main` starts the count again, and a manual `workflow_dispatch`
-  still runs the macOS job.
+- **Daily schedule.** The template runs at 10:00 UTC (2:00 AM PT,
+  3:00 AM PDT), cron `0 10 * * *`. A scheduled run covers Windows
+  (`windows-latest`), macOS (`macos-latest`) and Linux ARM64
+  (`ubuntu-24.04-arm`) with the full suite. `daily_os_check: true` makes
+  every scheduled run include both macOS and Linux ARM64.
+- **Manual dispatch.** `workflow_dispatch` runs all three by default, or
+  the `os` chosen (`windows`, `macos`, `linux_arm64`), with `scope`
+  `full` (default) or `selected`. The template default Python versions
+  are `3.10` and `3.13`.
+- **Non-blocking.** `os_gate` reports real test failures as red, but this
+  workflow is not part of `ci_gate` and is not required by branch or tag
+  rulesets. A red or cancelled run never blocks a merge, a fold or a
+  publish.
+
+When migrating a repo, delete its legacy macOS-only `macos-check.yml` to
+avoid duplicate runs. `tools/check_drift.py` also accepts the unified
+caller under the existing `macos-check.yml` filename when it runs both
+macOS and Linux ARM64 without a legacy pre-check.
 
 GitHub runs `schedule` and `workflow_dispatch` workflows only from the
-default branch, so the workflow becomes active for nightly and on-demand
-runs once it is on `main`. It reaches `main` through the normal release
-branch fold, with the validator Pass on that fold. A fold that carries
-only this workflow is workflow-only: no version bump and no PyPI
-publish follows it. `pytest_macos` is already out of the blocking
-`ci/gate.toml` plans.
+default branch, so the workflow becomes active for daily and on-demand
+runs once it reaches `main` through the normal release branch fold.
+`the-mill` `main` still has its legacy macOS-only `macos-check.yml` until
+`release/0.9.7` folds.
 
 ### Runner-unavailable deferral and manual OS runs
 
@@ -196,12 +260,13 @@ As of 2026-12-04 these values are live on the-mill (`main` and
 queue rulesets, including `release/0.2.2`). They are planned, not yet
 applied, on si4ai/.github `main`.
 
-## Ordering the queue with rco (being built)
+## Ordering the queue with rco
 
-Mill card 1477. Put non-overlapping PRs next to each other in the
-queue, and hold overlapping or dependent ones until the batch ahead
-lands. Each batch then runs the union of its PRs' selected tests. This
-is being built.
+`tools/queue_batch.py` selects armed, non-draft PRs for the merge queue.
+It asks `rco merge-check --order` which PRs overlap, keeps a group that
+does not overlap itself or the queued PRs, and holds the rest with the
+`queue-hold` label. It is a dry run by default; `--apply` makes the
+changes. See [ci-setup.md](ci-setup.md#queue-batching).
 
 ## Per-language test selection (being built)
 
@@ -245,10 +310,11 @@ On md2xarticle, the Validator pass is done by the `grok-bot` desk.
 | Repo | Windows job | Notes |
 | :--- | :--- | :--- |
 | si4ai/.github | `fixtures_windows` and `core_fixture` on Windows | Both run on pull requests, merge-queue entries and pushes into `main`, and block through `ci_gate`. |
-| si4ai/agent-efficiency-dashboard | `core / pytest_windows` on `main` | uses `ci-core.yml` |
-| si4ai/the-mill | yes | rollout of `ci-core.yml` is pending |
-| si4ai/repo-context-optimizer | yes (`pytest_windows`, `pytest_os`) | rollout of `ci-core.yml` is pending |
-| si4ai/md2xarticle | yes (`pytest_windows` and `package_windows`) | Windows runs only when the PR or merge-group base is `main`, and a failure blocks that merge. The required check names stay `pytest (windows-latest, ...)` and `package (windows-latest, 3.11)` until its ruleset is updated with the migration. The release ruleset no longer requires the Windows checks. The Validator pass is done by the `grok-bot` desk. |
+| si4ai/agent-efficiency-dashboard | `core / pytest_windows` | thin `ci.yml`, separate `pr_text.yml` and daily `pytest-os.yml` on `main`. |
+| si4ai/hybrid-classifier | `core / pytest_windows` | `ci/gate.toml` plans Windows on `release/**` and `main`. |
+| si4ai/the-mill | `core / pytest_windows` and repo-specific `mill_windows` on `release/0.9.7` | Shared stack and daily `pytest-os.yml` on `release/0.9.7`; `main` keeps the older caller until that fold. |
+| si4ai/repo-context-optimizer | `core / pytest_windows` | thin `ci.yml`, separate `pr_text.yml` and daily `pytest-os.yml` on `main`. |
+| si4ai/md2xarticle | On `main`, `pytest_windows` and `package_windows` on folds into `main` | Shared stack on `release/0.2.1`; `main` keeps the older caller until that fold. The Validator pass is done by the `grok-bot` desk. |
 
 A repo that already requires the Windows check names on `release/**`
 must drop those names from the release ruleset before Windows is
@@ -295,11 +361,11 @@ branch.
    `mill update` has no `--pre`. It goes on the normal the-mill hosts:
    the shared aws office, which everyone uses, and the dev wall host.
    There is no separate staging office.
-5. gardener dogfoods and measures the rc there. A bug is fixed on the
+5. Gardener runs the Loop-1 agent UX remeasure of the rc there. A bug is fixed on the
    release branch and the next rc (`rc2`, `rc3`, ...) goes through the
    same sequence: bump, validator Pass at that head, tag, publish,
    install, measure. Using up version numbers is fine.
-6. Only after gardener confirms an rc do the final bump to `X.Y.Z`, the
+6. Only after Gardener gives an rc GO do the final bump to `X.Y.Z`, the
    fold into `main` and the final ship happen.
 
 A Validator Pass carries over from one sha to a later one, rc to rc and
@@ -310,9 +376,10 @@ wording, needs a fresh Pass. See
 [release-pass-gate.md](release-pass-gate.md).
 
 Every other product (repo-context-optimizer, md2xarticle and the rest)
-keeps its current flow, with no rc: gardener confirms from the
-release-branch head before PyPI. No repo uses TestPyPI; it is dropped
-everywhere.
+keeps its current flow, with no rc: the repo's remeasure desk
+([per-repo owners](#outcome-remeasure-owners)) takes the release-branch head
+before PyPI. Auditor and Boxwatch also remeasure after each new release
+ships. No repo uses TestPyPI; it is dropped everywhere.
 
 ## One validator Pass, then fold into main
 
@@ -336,11 +403,22 @@ See [release-pass-gate.md](release-pass-gate.md).
 Migrated product repos share one pipeline shape. Only the test jobs
 differ, listed in each repo's `ci/gate.toml`.
 
-- **Thin `ci.yml`.** The repo's `ci.yml` calls
+- **Thin `ci.yml`.** The repo's `ci.yml`
+  ([`workflow-templates/ci.yml`](../workflow-templates/ci.yml)) calls
   `si4ai/.github/.github/workflows/ci-core.yml` at a pinned SHA and adds
   repo-specific jobs. The last job, `ci_gate` (`if: always()`), runs the
-  shared judge. The separate `pr_text.yml` handles PR title and body
-  checks. Rulesets require `ci_gate` and `pr_text / event` (and
+  shared judge. Every current and future product repo uses all three
+  templates at the same pin: `ci.yml`, `pr_text.yml` and `pytest-os.yml`.
+  Fix a shared CI bug in si4ai/.github, then roll the new pin out to
+  every repo.
+- **Separate PR text.** The repo's `pr_text.yml` calls the shared
+  `si4ai/.github/.github/workflows/pr_text.yml` and checks PR titles and
+  bodies. It has its own concurrency group. `ci.yml` runs on PR `opened`,
+  `synchronize` and `reopened`; `pr_text.yml` also runs on `edited` and
+  `ready_for_review`. Editing a title or body therefore does not cancel
+  or rerun code CI. On `merge_group`, the caller's `ci_gate` checks the
+  latest PR text again.
+- **Required checks.** Rulesets require `ci_gate` and `pr_text / event` (and
   `validator` on `main`), not each job. Update each repo's ruleset in
   lockstep with its thin-caller PR.
 - **Python versions.** Ordinary feature PRs run Linux Python 3.10.
@@ -354,8 +432,11 @@ differ, listed in each repo's `ci/gate.toml`.
   drift check (`si4ai ci check-drift`) and fails closed on any drift.
   There is no bypass flag. The compact preflight line prints the drift
   result and the `CHANGELOG.md` status (`ok`, `unstamped`, or `missing`).
-- **Shared changelog & security provenance.** Before opening the bump PR,
-  stamp `CHANGELOG.md` with `si4ai changelog --repo <checkout> --version <ver> --write`
+- **Shared changelog & security provenance.** Before the bump PR and the
+  `v*` tag, Release uses the central generator
+  `tools/changelog_generate.py` to stamp the version's changelog entry.
+  The tag workflows do not generate the changelog themselves. Stamp
+  `CHANGELOG.md` with `si4ai changelog --repo <checkout> --version <ver> --write`
   (passing `--security-json` and/or `--rco-scan-json` when scan and
   artifact provenance files are produced). `si4ai changelog` creates
   `CHANGELOG.md` if missing, replaces an existing `## Unreleased` or
@@ -416,22 +497,25 @@ repo-context-optimizer. Its first release is `0.1.0`.
   repo-context-optimizer rulesets. `main` requires a pull request,
   `ci_gate` and the merge queue. The validator Pass on a merge into
   `main` is still required by the release desk before the fold.
-- **CI.** One `ci.yml` with the pytest matrix (3.10 to 3.13), `package`
-  (sdist and wheel, `twine check`, CLI smoke) and `hygiene`, joined by
-  `ci_gate`. It has no `ci/gate.toml`, pack jobs or Windows job yet.
-  `ci.yml` gained `workflow_call` so `release.yml` can run it at a tag.
-- **Release.** `release.yml` publishes to PyPI by trusted publishing
-  through the `pypi` environment, after the shared release pass gate.
+- **CI.** On `main`, a thin `ci.yml` calls `ci-core.yml`, with separate
+  `pr_text.yml` and daily non-blocking `pytest-os.yml` workflows.
+  `ci/gate.toml` plans the shared tests, Windows, `pack`, CodeQL and
+  `protocol_conformance` jobs, joined by `ci_gate`.
+- **Release.** `release.yml` calls `release_build.yml` and
+  `release_pass_gate.yml`, then publishes to PyPI by trusted publishing
+  through the `pypi` environment.
   `release_queue.yml` creates and removes the per-branch merge-queue
   ruleset, pinned to the same `si4ai/.github` sha as the other repos.
 - **Ruleset sync.** Managed by the shared sync with an empty override
-  (`tools/rulesets/overrides/hybrid-classifier.json`). The templates
-  differ from the live repo-context-optimizer rulesets today: the
-  `main` template also requires the `validator` status, and the
-  `release` template sets `do_not_enforce_on_create: true`. A sync
-  dry run plans those two changes for both repos, so do not apply the
-  sync to hybrid-classifier until that drift is settled.
-- **No pre-release.** Like repo-context-optimizer, no rc step.
+  (`tools/rulesets/overrides/hybrid-classifier.json`). Run a dry run and
+  review the planned changes before applying a sync
+  ([rulesets-sync.md](rulesets-sync.md)).
+- **No pre-release.** Like repo-context-optimizer, no rc step. Boxwatch
+  dogfoods `hc` from the release-branch head before the fold and again
+  whenever a new `hc` release ships, using real classifier packs. Release
+  mails Boxwatch after publishing so it can switch to the new release.
+  Boxwatch sends bugs, regressions and outcome differences back to
+  Builder.
 
 ## agent-efficiency-dashboard
 
@@ -439,20 +523,22 @@ agent-efficiency-dashboard (`aed`) uses the same release branch flow
 as repo-context-optimizer and hybrid-classifier. Its first release is
 `0.1.0`.
 
-- **CI.** On `main`, a thin `ci.yml` calls `ci-core.yml` and a separate
-  `pr_text.yml` checks PR text, both pinned to `6f06041`. `ci/gate.toml`
-  plans the jobs. The pin update to `1478f5fb` is pending. `release/0.1.5`
-  still has the older caller. macOS runs in the separate off-peak
-  `macos-check.yml`. aed has no merge queue, so the canary reports
+- **CI.** On `main`, a thin `ci.yml` calls `ci-core.yml`, a separate
+  `pr_text.yml` checks PR text, and the daily non-blocking `pytest-os.yml`
+  runs Windows, macOS and Linux ARM64. All three use the same pin.
+  `ci/gate.toml` plans the jobs. aed has no merge queue, so the canary reports
   merge-queue push reuse as `N/A (no merge queue)`.
 - **Release.** On `main`, `release.yml` calls `release_build.yml` and
   `release_pass_gate.yml`, then publishes with `actions/publish-pypi`
   through the `pypi` environment. A `workflow_dispatch` from `main` is a
   dry run: build and verify only. Never upload by hand and never with
   twine.
-- **Pre-ship remeasure.** Like repo-context-optimizer and
-  hybrid-classifier, no rc step: gardener remeasures from the
-  `release/X.Y.Z` head before the fold into `main` and before PyPI.
+- **dogfooding and remeasure.** Like repo-context-optimizer and
+  hybrid-classifier, no rc step. Auditor dogfoods `aed` from the
+  `release/X.Y.Z` head before the fold into `main` and before PyPI. After
+  each release ships, Auditor upgrades `aed` on the shared box,
+  remeasures real outcomes, and closes verified shipped `aed` cards or
+  files regressions.
 - **Rulesets.** `main`, `release` (`release/**`) and `release tags`
   (`v*`) are not set up on this repo yet, and it has no
   `release_queue.yml` yet. Until they are, the release desk checks
@@ -529,27 +615,34 @@ si4ai/.github commit sha, and removes the `ci` job that reruns `ci.yml`
 at the tag. The `pass_gate` call stays as it is. Check the move with a
 `workflow_dispatch` dry run from `main` before the next tag.
 
-### Guardrails for pending release migrations
+### Tag checks for release callers
 
-These are operating rules for Release. The central workflows at
-`1478f5fb` do not enforce them automatically.
+- The current `release.yml` callers on the-mill and
+  repo-context-optimizer use the shared `release_build.yml` and
+  `release_pass_gate.yml`. With the default `ci_check: passed`, the build
+  requires a successful `ci_gate` on the same tree.
+- A repo that needs to rerun tag tests can set `ci_check: rerun` and
+  supply `test_command`. Keep `publish_pypi` in each repo's own
+  `release.yml`, because PyPI OIDC requires it. Run a
+  `workflow_dispatch` dry run from `main` before changing a caller.
 
-- **the-mill rc tags.** Release-branch CI does not run all of the-mill's
-  full tag jobs: `pytest_full_no_sql`, `pytest_full_sql` and
-  `pytest_windows`. Keep rc tags rerunning those tests (or hold the
-  `release/0.9.7` rollout) until an rc proof covers all three. Use
-  `ci_check: rerun` with the appropriate `test_command` for rc tags in a
-  `release_build.yml` caller.
-- **rco `release.yml`.** Wait until the current reuse behavior is proven
-  on a merge-queue repo and on `agent-efficiency-dashboard`. Confirm that
-  `main`'s `ci_gate` actually ran rco's full tag jobs: `pytest`,
-  `pytest_os`, `package` and `pytest_full`. Keep `publish_pypi` in rco's
-  own `release.yml`, because PyPI OIDC requires it. Run a
-  `workflow_dispatch` dry run from `main` before tagging.
+## Outcome remeasure owners
+
+| Repo | Owner | Outcome remeasure | Card closing |
+| :--- | :--- | :--- | :--- |
+| `the-mill`, `repo-context-optimizer` (`rco`) | Gardener | Loop-1 agent UX A/B remeasures against real outcomes: docs, skills, `--help`, and error recovery in at most one retry. Uses subagents for now. the-mill is measured on the installed rc; rco from the release-branch head. | Gardener closes its remeasured cards on GO. |
+| `agent-efficiency-dashboard` (`aed`) | Auditor | dogfoods `aed`. After each release, upgrades `aed` on the shared box and remeasures against the real-outcome workflow. | Auditor closes verified shipped `aed` cards or files regressions. |
+| `hybrid-classifier` (`hc`) | Boxwatch | dogfoods `hc` end to end on real classifier packs and reports bugs, regressions and outcome differences. Release notifies Boxwatch whenever a new `hc` release ships so Boxwatch can switch to it. | remeasure cards stay open until Boxwatch reports; Release closes non-remeasured shipped cards. |
+| `md2xarticle` and other products | Gardener | Gardener confirms the release-branch head, as before this split. | Gardener closes cards that require its remeasure once verified. |
+
+Across all repos, **Validator** owns `pytest`, CI, wheel and `twine`,
+SPIN and merge-gate verification, and gives the independent Pass.
+Outcome remeasures do not replace that Pass and are not merge-gate
+statuses.
 
 ## Gardener PR remeasure comment
 
-On release, fold and bump PRs, gardener posts a remeasure comment as
+On release, fold and bump PRs for the repos Gardener remeasures, gardener posts a remeasure comment as
 `si4ai-gardener[bot]`. The comment is informational only and is never a
 merge-gate status. Gardener posts at most one comment per reviewed sha.
 
@@ -575,26 +668,19 @@ opens it.
 
 ## Gardener remeasure scorecard
 
-Every gardener remeasure, before a fold or after a ship, measures the
-same four parts and reports each one against the prior PyPI release as
-the baseline. The report goes in the remeasure comment above.
+Every Gardener remeasure compares Loop-1 agent UX on the candidate with
+the prior PyPI release. Gardener uses subagents for now and reports each
+part in the remeasure comment above.
 
-1. **Correctness and regression.** Run every new or changed CLI flow
-   named on the release's cards end to end on the installed release.
-   Then run the unchanged core commands and confirm they behave as on
-   the prior PyPI release.
-2. **Token efficiency.** `tw` cap compression
-   (`shown_bytes / out_bytes`), the count of no-op wakes (FYI hold
-   events and replayed letters already handled), and the payload bytes
-   of `sync` and `todo list`.
-3. **Performance.** `tw` wrapper overhead, p50 and p95 latency of the
-   core RPCs (`send`, `sync`, `todo`), and CI wall time of the pytest
-   jobs with the selected-test ratio (`path=selected` against
-   `path=full-suite`). Name the resource that is the bottleneck when
-   one is pegged.
-4. **Docs and skill parity.** Each shipped skill (`mill-desk` for
-   the-mill) and each command's `--help` match the shipped flags, with no
-   stale steps.
+1. **Task completion.** Agents complete new and changed tasks using the
+   docs, skills and `--help`.
+2. **Error recovery.** An agent recovers from a misuse or refused-flag
+   error within at most one retry, using `--help` and the error text.
+3. **Token efficiency.** Compare the tokens, messages and tool calls the
+   agents need to complete the same tasks.
+4. **Docs, skill and `--help` parity.** Docs, each shipped skill
+   (`mill-desk` for the-mill) and each command's `--help` match the
+   shipped flags, with no stale steps.
 
 A part that does not apply to the release is reported as not
 applicable, with the reason, rather than left out. A regression in any
@@ -602,12 +688,18 @@ part is a finding handed to the owning desk.
 
 ## Outcome remeasure, card closing and issue handoff
 
-We remeasure outcomes, and gardener is the primary desk that
-remeasures.
+The [per-repo owner](#outcome-remeasure-owners) remeasures each repo's
+outcomes.
 
-- **Card closing.** Gardener closes cards that require a remeasure once
-  verified. The release desk closes all other shipped cards in the
-  release scope at post-ship.
+- **Card closing.** Gardener closes remeasured `the-mill` and `rco` cards
+  on GO. Auditor closes verified shipped `aed` cards after its
+  post-release remeasure, or files regressions. For `hc`, leave remeasure
+  cards open until Boxwatch reports on the release. The release desk
+  closes all other shipped cards in the release scope at post-ship with
+  `si4ai ship close-cards`, passing each card that still needs a remeasure
+  as `--remeasure-card`. Those cards remain open; the command reports
+  them under the existing `left_for_gardener` field, regardless of which
+  desk owns the remeasure.
 - **Issue handoff.** Any bugs or shortcomings surfaced by CI, a
   validator Pass or a remeasure are handed off to the owning builder
   (builder, gardener for docs and skills, `wall-ui`, typesetter,
