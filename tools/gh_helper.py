@@ -376,7 +376,9 @@ def overall(kind: str, snap: dict) -> str:
     if kind == "run":
         if snap.get("run_state") == "pending":
             return "pending"
-    elif not items:
+    elif not items or all(i["state"] == "skipped" for i in items):
+        # Only a skipped run (for example release_queue on branch create) means
+        # the PR's CI has not started yet.
         return "pending"
     if any(i["state"] == "pending" for i in items):
         return "pending"

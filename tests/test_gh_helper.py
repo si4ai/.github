@@ -121,9 +121,15 @@ class HelperCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        gh = self.bin / "gh"
-        gh.write_text(FAKE_GH.replace("{python}", sys.executable), encoding="utf-8")
-        gh.chmod(0o755)
+        if os.name == "nt":
+            # Windows cannot exec a shebang script; dispatch through gh.cmd.
+            (self.bin / "gh_fake.py").write_text(FAKE_GH.replace("{python}", sys.executable), encoding="utf-8")
+            (self.bin / "gh.cmd").write_text(
+                f'@echo off\r\n"{sys.executable}" "%~dp0gh_fake.py" %*\r\n', encoding="utf-8")
+        else:
+            gh = self.bin / "gh"
+            gh.write_text(FAKE_GH.replace("{python}", sys.executable), encoding="utf-8")
+            gh.chmod(0o755)
         self.state = self.tmp / "state.json"
         self.log = self.tmp / "gh.log"
         self.write_state({})
@@ -226,6 +232,15 @@ class TestWait(HelperCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         data = json.loads(p.stdout)
         self.assertEqual((data["kind"], data["target"], data["result"]), ("pr", "42", "passed"))
+
+    def test_only_skipped_runs_means_ci_not_started(self) -> None:
+        skipped = [wf(9, "release_queue", "completed", "skipped")]
+        done = skipped + [wf(10, "ci", "completed", "success")]
+        self.write_state({"prs": {"42": {"head": {"sha": SHA}, "html_url": "u"}},
+                          "runs_for": {SHA: [skipped, done]}})
+        p = self.cli("ci", "wait", "42", "--interval", "0.01", "--timeout", "5")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("polls: 2", p.stdout)
 
     def test_superseded_failed_run_is_ignored(self) -> None:
         runs = [wf(10, "pr_text", "completed", "failure"), wf(12, "pr_text", "completed", "success")]
