@@ -383,6 +383,13 @@ def plan(
             # flagged jobs (turned on by a path rule such as ci/**) must not run
             # them on an ordinary single-version PR.
             jobs -= set(matrix_jobs)
+    # Explicit caller opt-outs from ci-core.yml (for repos that run custom
+    # service-backed test suites such as MySQL + Node). Unset or "true" keeps
+    # all planned jobs (fail closed).
+    if (env.get("RUN_PYTEST") or "").strip().lower() == "false":
+        jobs -= {"pytest", "pytest_py311", "pytest_py313"} | set(matrix_jobs)
+    if (env.get("RUN_WINDOWS") or "").strip().lower() == "false":
+        jobs.discard("pytest_windows")
     return sorted(jobs)
 
 

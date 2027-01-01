@@ -71,11 +71,21 @@ on:
         type: string
         required: false
         default: selected
+      python_version:
+        description: Default single Linux Python version for pytest, pack, reuse, and codeql jobs
+        type: string
+        required: false
+        default: "3.10"
       python_versions:
         description: JSON array of Python versions for Windows matrix runs
         type: string
         required: false
         default: '["3.10", "3.13"]'
+      run_pytest:
+        description: enable shared Linux pytest jobs (set false when caller runs its own service-backed test suite)
+        type: boolean
+        required: false
+        default: true
       run_windows:
         description: enable Windows pytest selection and execution
         type: boolean
@@ -250,6 +260,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
           DISPATCH_SUITE: ${{ inputs.suite }}
+          RUN_PYTEST: ${{ inputs.run_pytest }}
+          RUN_WINDOWS: ${{ inputs.run_windows }}
           OS_RUN_WINDOWS: ${{ inputs.run_windows && steps.os.outputs.os_selected == 'true' && steps.os.outputs.run_windows || '' }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -438,7 +450,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: ${{ inputs.python_version }}
       - id: reuse
         shell: bash
         env:
@@ -451,10 +463,11 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REUSE_JOBS: "pytest pytest_py311 pytest_py313 codeql_python codeql_actions pack pytest_windows"
-          REUSE_JOB_PYTHON_VERSIONS: '{"pytest":"3.10","pytest_py311":"3.11","pytest_py313":"3.13"}'
+          PYTHON_VERSION: ${{ inputs.python_version }}
           REUSE_INPUT_HASH: "true"
           REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
         run: |
+          export REUSE_JOB_PYTHON_VERSIONS="$(python3 -c 'import json, os; print(json.dumps({"pytest": os.environ["PYTHON_VERSION"], "pytest_py311": "3.11", "pytest_py313": "3.13"}, separators=(",", ":")))')"
           python3 .si4ai-github/tools/reuse_pass.py --jobs "$REUSE_JOBS"             --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"             --never-base ""
 
   # Policy #1: default single Linux PR Python version is 3.10.
@@ -462,6 +475,7 @@ jobs:
     needs: [select, reuse, hygiene, hidden_code]
     if: >-
       always() && !cancelled() &&
+      inputs.run_pytest &&
       needs.select.result == 'success' &&
       (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
       (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
@@ -483,7 +497,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: ${{ inputs.python_version }}
       - id: reuse_key
         shell: bash
         env:
@@ -495,7 +509,7 @@ jobs:
       - name: ${{ steps.reuse_key.outputs.key }}
         if: steps.reuse_key.outputs.key != ''
         run: "true"
-      - name: Install and run pytest (Python 3.10)
+      - name: Install and run pytest (Python ${{ inputs.python_version }})
         shell: bash
         env:
           PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
@@ -543,6 +557,7 @@ jobs:
     needs: [select, reuse, hygiene, hidden_code]
     if: >-
       always() && !cancelled() &&
+      inputs.run_pytest &&
       needs.select.result == 'success' &&
       (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
       (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
@@ -602,6 +617,7 @@ jobs:
     needs: [select, reuse, hygiene, hidden_code]
     if: >-
       always() && !cancelled() &&
+      inputs.run_pytest &&
       needs.select.result == 'success' &&
       (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
       (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped') &&
@@ -775,7 +791,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: ${{ inputs.python_version }}
       - id: reuse_key
         shell: bash
         env:
@@ -821,7 +837,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: ${{ inputs.python_version }}
       - id: reuse_key
         shell: bash
         env:
@@ -869,7 +885,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
+          python-version: ${{ inputs.python_version }}
       - id: reuse_key
         shell: bash
         env:
