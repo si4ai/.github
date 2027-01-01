@@ -654,7 +654,10 @@ def gh(args: list[str]) -> str:
         exe = shutil.which("gh")
         prefix = [exe or "gh"]
         if exe and os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
-            prefix = [os.environ.get("COMSPEC", "cmd.exe"), "/c", exe]
+            prefix = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", exe]
+        if len(prefix) > 1:  # cmd.exe splits on & in query strings unless quoted
+            args = ['"' + a.replace('"', '\"') + '"' if any(c in a for c in '&|<>^()') else a
+                    for a in args]
         p = subprocess.run([*prefix, *args], capture_output=True, check=False, timeout=90)
     except FileNotFoundError as exc:
         raise TriageError("gh is not installed; install GitHub CLI and set GH_TOKEN.") from exc

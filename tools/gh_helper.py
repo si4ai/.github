@@ -61,14 +61,22 @@ def gh_argv() -> list[str]:
     """Command prefix for gh. On Windows a gh.cmd or gh.bat shim needs cmd.exe."""
     exe = shutil.which("gh")
     if exe and os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
-        return [os.environ.get("COMSPEC", "cmd.exe"), "/c", exe]
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", exe]
     return [exe or "gh"]
+
+
+def gh_args(args: list[str]) -> list[str]:
+    """Quote cmd.exe metacharacters (such as & in API query strings) for a .cmd shim."""
+    if len(gh_argv()) > 1:
+        return ['"' + a.replace('"', '\"') + '"' if any(c in a for c in '&|<>^()') else a
+                for a in args]
+    return args
 
 
 def gh(args: list[str], cwd: Path | None = None, timeout: int = 120, ok_fail: bool = False):
     """Run gh and return (returncode, stdout, stderr); raise an actionable error on failure."""
     try:
-        p = subprocess.run([*gh_argv(), *args], capture_output=True, check=False, timeout=timeout,
+        p = subprocess.run([*gh_argv(), *gh_args(args)], capture_output=True, check=False, timeout=timeout,
                            cwd=str(cwd) if cwd else None)
     except FileNotFoundError as exc:
         raise HelperError("gh (GitHub CLI) is not installed or not on PATH. Install it from "
