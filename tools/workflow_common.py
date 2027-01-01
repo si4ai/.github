@@ -514,6 +514,23 @@ def which(name: str) -> str | None:
     return shutil.which(name)
 
 
+def next_pr(repo: str, pr: Any, action: str = "ci wait") -> str:
+    return f"next: si4ai {action} {pr} --repo {repo}"
+
+
+def next_ci(repo: str, pr: Any, ci: dict[str, Any]) -> str:
+    """Wait for unfinished or failed CI; otherwise check whether the PR can merge."""
+    counts = ci["counts"]
+    if not ci.get("total") or counts.get("pending") or counts.get("failed"):
+        return next_pr(repo, pr, "ci wait")
+    return next_pr(repo, pr, "pr status")
+
+
+def pr_number_from_url(url: Any) -> str | None:
+    match = re.search(r"/pull/([1-9][0-9]*)/?$", str(url or ""))
+    return match.group(1) if match else None
+
+
 def print_step(status: str, step: str, detail: str) -> None:
     print(f"[{status}] {step}: {detail}")
 

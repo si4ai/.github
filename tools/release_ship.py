@@ -530,12 +530,14 @@ def cmd_enqueue(
     base_ref = str((pr_data.get("base") or {}).get("ref") or "")
     if base_ref != "main":
         raise wc.WorkflowError(
-            f"refusing to enqueue PR #{args.pr}: base is {base_ref or 'unknown'}, expected main",
+            f"refusing to enqueue PR #{args.pr}: base is {base_ref or 'unknown'}, expected main\n"
+            + wc.next_pr(args.repo, args.pr, "pr status"),
             exit_code=2,
         )
     if args.sha and head_sha.lower() != args.sha.lower():
         raise wc.WorkflowError(
-            f"PR #{args.pr} head mismatch: expected {args.sha}, got {head_sha}"
+            f"PR #{args.pr} head mismatch: expected {args.sha}, got {head_sha}\n"
+            + wc.next_pr(args.repo, args.pr, "pr status")
         )
     pass_info = _check_validator_pass(
         args.repo,
@@ -546,7 +548,8 @@ def cmd_enqueue(
     )
     if pass_info["state"] != "success":
         raise wc.WorkflowError(
-            f"refusing to enqueue PR #{args.pr}: validator status on {head_sha[:12]} is {pass_info['state']}",
+            f"refusing to enqueue PR #{args.pr}: validator status on {head_sha[:12]} is {pass_info['state']}\n"
+            + wc.next_pr(args.repo, args.pr, "pr status"),
             exit_code=2,
         )
     enqueued = False
@@ -731,9 +734,10 @@ def cmd_wait_pypi(
                 "html_url": matched.get("html_url"),
             }
             if matched.get("status") == "completed" and matched.get("conclusion") != "success":
-                raise wc.WorkflowError(
-                    f"{args.workflow} run {matched.get('id')} finished with {matched.get('conclusion')}"
-                )
+                message = f"{args.workflow} run {matched.get('id')} finished with {matched.get('conclusion')}"
+                if matched.get("id"):
+                    message += f"\nnext: si4ai ci wait --run {matched['id']} --repo {args.repo}"
+                raise wc.WorkflowError(message)
         pypi_data = pypi_fetcher(package, args.version.lstrip("v"))
         if pypi_data is not None and (not matched or matched.get("conclusion") == "success"):
             digests = {
@@ -754,10 +758,10 @@ def cmd_wait_pypi(
                 "artifacts": digests,
             }
         if time.monotonic() >= deadline or args.timeout <= 0:
-            raise wc.WorkflowError(
-                f"{package}=={args.version} not ready on PyPI (workflow={run_info})",
-                exit_code=3,
-            )
+            message = f"{package}=={args.version} not ready on PyPI (workflow={run_info})"
+            if run_info.get("id") and run_info.get("status") != "completed":
+                message += f"\nnext: si4ai ci wait --run {run_info['id']} --repo {args.repo}"
+            raise wc.WorkflowError(message, exit_code=3)
         sleep_fn(max(MIN_POLL_INTERVAL, args.poll_interval))
 
 
@@ -978,6 +982,24 @@ def cmd_close_cards(
 
 
 def format_compact(result: dict[str, Any]) -> str:
+    summary = _format_compact(result)
+    if result.get("dry_run"):
+        return summary
+    sub = result.get("subcommand")
+    hint = ""
+    if sub in ("bump-pr", "fold-pr"):
+        pr = wc.pr_number_from_url(result.get("pr_url"))
+        if pr:
+            if sub == "bump-pr":
+                hint = wc.next_pr(result["repo"], pr, "ci wait")
+            else:
+                hint = wc.next_ci(result["repo"], pr, result["ci"])
+    elif sub == "enqueue" and result.get("enqueued"):
+        hint = wc.next_pr(result["repo"], result["pr"], "pr status")
+    return f"{summary}\n{hint}" if hint else summary
+
+
+def _format_compact(result: dict[str, Any]) -> str:
     sub = result.get("subcommand", "release")
     tag = "dry-run" if result.get("dry_run") else "ok"
     if sub == "preflight":
