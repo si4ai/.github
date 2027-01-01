@@ -1,6 +1,7 @@
 """Pin-only classification, pin consistency, docs/spin narrowing, template checks."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -395,15 +396,17 @@ class TestPythonOnlyTestTargets(unittest.TestCase):
     def test_selected_mixed_tests_are_collected_by_pytest(self) -> None:
         cfg = self.config("src/**", self.mixed)
         files = ["src/pkg/a.py"]
+        picked = self.select({"select": "all", "all_tests": self.mixed})
+        res = gp.select_for_changes(files, self.d, test_selector=lambda _: picked)
+        out = cc.apply_narrowing(res, files, self.d, {}, cfg)
+        self.assertEqual(out["selected_tests"], sorted(self.python))
+        if importlib.util.find_spec("pytest") is None:
+            self.skipTest("pytest is not installed")
         before = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider", "tests/test_a.py", self.fixtures[0]],
             cwd=self.d, check=False, capture_output=True, text=True,
         )
         self.assertEqual(before.returncode, 4, before.stdout + before.stderr)
-        picked = self.select({"select": "all", "all_tests": self.mixed})
-        res = gp.select_for_changes(files, self.d, test_selector=lambda _: picked)
-        out = cc.apply_narrowing(res, files, self.d, {}, cfg)
-        self.assertEqual(out["selected_tests"], sorted(self.python))
         after = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *out["selected_tests"]],
             cwd=self.d, check=False, capture_output=True, text=True,
