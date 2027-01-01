@@ -560,6 +560,18 @@ The shared copies live here:
   commands, the version check (`files` or `metadata`), pre-release tags
   on `release/X.Y.Z` (the-mill), the dry-run-from-main check, and when
   the `dist` artifact is uploaded (`always`, `tag` or `never`).
+  A repo with several packages calls this workflow once per package.
+  `pre_build_command` (default empty) runs a bash command before the build,
+  `build_dir` (default `.`) selects the package directory, and
+  `artifact_name` (default `dist`) names the uploaded artifact. Each call
+  still writes to `dist/` on its own runner, so `twine check`, both version
+  checks and the dist and smoke commands are unchanged. With
+  `require_pyproject`, the workflow checks `<build_dir>/pyproject.toml`
+  after the pre-build command. A `build_dir` other than `.` requires the
+  default `build_command`. The publish job passes the same artifact name
+  to `publish-pypi` as `artifact`. For example, `build_runtime` uses
+  `pre_build_command: python tools/build_runtime_pkg.py`,
+  `build_dir: runtime_pkg` and `artifact_name: dist-runtime`.
 - `.github/workflows/release_pass_gate.yml`: a reusable workflow that
   checks the `validator` success status (`validator_pass`) for the tagged
   commit before publishing. The template calls it alongside
