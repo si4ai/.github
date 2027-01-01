@@ -192,7 +192,7 @@ class TestTelemetry(unittest.TestCase):
 
     def test_commands_are_normalized_without_arguments(self) -> None:
         os.environ["AED_TELEMETRY_PATH"] = str(self.log)
-        secret = "sensitive-argument-value"
+        sample_argument = "sensitive-argument-value"
         commands = {
             ("ship",): "si4ai ship",
             ("changelog",): "si4ai changelog",
@@ -206,29 +206,29 @@ class TestTelemetry(unittest.TestCase):
             ("pr", "status"): "si4ai pr status",
             ("ci",): "si4ai ci",
             ("pr",): "si4ai pr",
-            (secret,): "si4ai",
+            (sample_argument,): "si4ai",
             (): "si4ai",
         }
         with mock.patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)), \
                 mock.patch.object(cli, "receipt"):
             for args, expected in commands.items():
                 with self.subTest(args=args):
-                    argv = [*args, "--token", secret] if args else []
+                    argv = [*args, "--option", sample_argument] if args else []
                     if args in (("ci",), ("pr",)):
-                        argv = [*args, secret]
+                        argv = [*args, sample_argument]
                     code, _, _ = self.invoke(*argv)
                     event = self.events()[-1]
                     self.assertEqual(event["cmd"], expected)
                     self.assertEqual(event["exit_code"], code)
         self.assertEqual(len(self.events()), len(commands))
-        self.assertNotIn(secret, self.log.read_text(encoding="utf-8"))
+        self.assertNotIn(sample_argument, self.log.read_text(encoding="utf-8"))
 
     def test_subprocess_exit_code_is_recorded(self) -> None:
         os.environ["AED_TELEMETRY_PATH"] = str(self.log)
         with mock.patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)), \
                 mock.patch.object(cli, "receipt"):
             self.assertEqual(self.invoke("pr", "status", "42")[0], 7)
-        proc = self.run_cli("unknown-command", "--token", "sensitive-argument-value")
+        proc = self.run_cli("unknown-command", "--option", "sensitive-argument-value")
         self.assertEqual(proc.returncode, 2)
         events = self.events()
         self.assertEqual([(e["cmd"], e["exit_code"]) for e in events],
