@@ -466,6 +466,7 @@ jobs:
           PYTHON_VERSION: ${{ inputs.python_version }}
           REUSE_INPUT_HASH: "true"
           REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
+          REUSE_OS_PYTHON_VERSIONS: ${{ inputs.python_versions }}
         run: |
           export REUSE_JOB_PYTHON_VERSIONS="$(python3 -c 'import json, os; print(json.dumps({"pytest": os.environ["PYTHON_VERSION"], "pytest_py311": "3.11", "pytest_py313": "3.13"}, separators=(",", ":")))')"
           python3 .si4ai-github/tools/reuse_pass.py --jobs "$REUSE_JOBS"             --workflow .github/workflows/ci.yml --lock-glob "tools/ci-lock/*.txt"             --never-base ""
