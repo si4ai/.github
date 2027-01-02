@@ -2,7 +2,7 @@
 
 How work reaches `main` in any si4ai repo. One release branch per
 release, CI as the gate on every merge onto it, and one validator Pass
-on the whole branch before it folds into `main`. Pair with
+on the whole branch after the fold PR's CI is green. Pair with
 [validator-pass.md](validator-pass.md) for the validator status check.
 Tag, publish and install stay in each repo's own ship docs.
 
@@ -26,18 +26,22 @@ flowchart TD
     CALL --> SELECT["select: gate_plan.py plan + check_pins + check_drift"]
     CALL --> PRE["fast pre-CI: strict hygiene + hidden_code"]
     SELECT --> REUSE["reuse v2: job, input_hash, os, Python minor version, scope"]
-    REUSE -->|hit| COREGATE["core_gate: verifies plan and reuse via API"]
+    REUSE -->|hit| VALJOB
     REUSE -->|miss| HEAVY
     PRE -->|pass| HEAVY
-    PRE -->|fail| COREGATE
+    PRE -->|fail| COREGATE["core_gate: verifies plan and reuse via API"]
     HEAVY["Linux pytest 3.10 or full 3.10/3.11/3.13 matrix, codeql_python, codeql_actions, pack"]
     REUSE -->|Windows planned and miss| WIN["ci-core pytest_windows"]
     PRE -->|pass, Windows planned| WIN
     WIN -->|tests passed| WINKEY["Record Windows reuse key"]
-    WINKEY --> COREGATE
-    HEAVY --> COREGATE
-    SELECT --> LIGHT["actionlint and validator when planned"]
-    LIGHT --> COREGATE
+    WINKEY --> VALJOB
+    HEAVY --> VALJOB
+    SELECT --> LIGHT["actionlint when planned"]
+    LIGHT --> VALJOB
+    PRE -->|pass| CONFORM["protocol_conformance"]
+    SELECT --> CONFORM
+    CONFORM --> VALJOB["validator when planned: last, after all core CI"]
+    VALJOB --> COREGATE
     COREGATE --> CUSTOM["Repo-specific suites when planned and pre-CI passed: sql_book, SPIN protocol_conformance, readme_ledger, offline"]
     CUSTOM --> GATE["ci_gate in the caller; merge queue rechecks PR text"]
     COREGATE --> GATE
@@ -57,20 +61,23 @@ Every handoff between desks is an explicit AWS mill mail
 flowchart TD
     AGREE["human agrees the release lineup"] --> CUT["Release cuts release/X.Y.Z"]
     CUT --> BUILD["Builder merges card PRs onto the release branch through shared CI"]
-    BUILD --> HANDOFF["Builder mails the green release-branch head to Validator, remeasure desk and Release"]
-    HANDOFF --> VAL["Validator independent Pass: pytest, CI, wheel/twine, SPIN, merge gate"]
+    BUILD --> HANDOFF["Builder mails the green release-branch head to remeasure desk"]
     HANDOFF -->|the-mill installed rc, rco| GM["Gardener: Loop-1 agent UX remeasure"]
     HANDOFF -->|aed| AM["Auditor: dogfood aed"]
     HANDOFF -->|hc| BM["Boxwatch: dogfood hc on real classifier packs"]
-    VAL -->|Pass| READY["Release: confirmed release branch"]
-    GM -->|GO| READY
-    AM -->|no blocker| READY
-    BM -->|no blocker| READY
+    GM -->|GO| READY["Release: dogfood GO"]
+    AM -->|GO| READY
+    BM -->|GO| READY
     GM -->|HOLD| BUILD
     AM -->|HOLD| BUILD
     BM -->|HOLD| BUILD
     READY --> STAMP["Release bumps version and stamps CHANGELOG.md with si4ai changelog: rco security scan + classifier provenance"]
-    STAMP --> FOLD["Release folds release/X.Y.Z into main after Validator Pass"]
+    STAMP --> OPENFOLD["Release opens fold PR release/X.Y.Z into main FIRST"]
+    OPENFOLD --> FOLDCI["Wait for 100% fold CI green: Windows, full Python matrix, pack, hygiene, CodeQL, protocol_conformance, all other checks"]
+    FOLDCI -->|failure| BUILDFIX["Builder fixes onto release/X.Y.Z"]
+    BUILDFIX --> FOLDCI
+    FOLDCI -->|all green| VAL["Validator runs LAST: one independent Pass on the fold PR head SHA"]
+    VAL -->|Pass| FOLD["Release merges fold PR into main"]
     FOLD --> MAIN["Push to main: full scope, reuse matching passes"]
     MAIN --> PREFLIGHT["si4ai ship preflight: CI drift fails closed"]
     PREFLIGHT --> TAG["Release tags vX.Y.Z on passed main"]
@@ -91,6 +98,40 @@ flowchart TD
 The fold into `main` and the post-merge push run the same CI as the pull
 request above, with the full Python matrix. Release and Auditor give input
 on the pipeline from their own roles; Validator gives the final pass.
+
+## Release pipeline order
+
+Every si4ai repo follows this order for a final release:
+
+1. Builder lands all release PRs onto `release/X.Y.Z`, each merged with
+   green PR CI.
+2. The product dogfood or pre-ship outcome desk (Gardener, Boxwatch or
+   Auditor, see [per-repo owners](#outcome-remeasure-owners)) gives GO on
+   `release/X.Y.Z`.
+3. Release bumps the version and `CHANGELOG.md`, then opens the fold PR
+   `release/X.Y.Z` into `main` **FIRST** (`si4ai ship fold-pr`). Release
+   waits for **100% fold CI green** (`si4ai ci wait`), including
+   `pytest_windows`, the full Python 3.10/3.11/3.13 matrix, `pack`,
+   `hygiene`, CodeQL, `protocol_conformance`, repo-specific checks,
+   `pr_text` and `ci_gate`. Only unplanned jobs and skips backed by
+   proven reuse are acceptable skips. If any check fails, especially a
+   fold-only check, Builder fixes it onto `release/X.Y.Z` and fold CI
+   re-runs until green **before** Validator is woken.
+4. **Validator runs LAST**, on the 100%-CI-green fold PR head SHA.
+   Release wakes Validator only after step 3. Validator starts with
+   `si4ai validate preflight --repo R --pr N --sha SHA`, which refuses
+   the review unless that fold PR's CI is green, and performs a single RC
+   pass. If the fold PR head changes, wait for that new head's CI to be
+   green before any new validation.
+5. Once Validator posts PASS on that exact head SHA, Release
+   enqueues or merges the fold PR, tags `vX.Y.Z`, and publishes to PyPI.
+
+In `ci-core.yml`, the `validator` job waits for every other core CI job
+and runs, when planned, only if each one succeeded or was intentionally
+skipped. `core_gate` then judges all of them, including `validator`.
+Repo-specific caller jobs and the separate `pr_text` workflow also finish
+before the Validator desk starts; `si4ai validate preflight` checks the
+fold PR's complete set of workflows.
 
 ## Roles, approvals and mail handoffs
 
@@ -117,7 +158,8 @@ exact commit SHA and the next action.
 | Transition | AWS mill mail |
 | :--- | :--- |
 | Release cuts `release/X.Y.Z` | Release to Builder: the release branch is ready. |
-| Card PRs are merged and CI is green | Builder to the per-repo remeasure desk, Validator and Release. |
+| Card PRs are merged and CI is green | builder desk to the per-repo remeasure desk and Release. |
+| fold PR CI is green | Release to Validator: fold PR and exact head SHA for the final Pass. |
 | validation finished | Validator to the requesting desk and Release: Pass or failure. |
 | remeasure finished | remeasure desk to Release and Builder: GO, or HOLD with the findings. |
 | Release published and installed | Release to the per-repo remeasure desk (`si4ai ship announce`). |
@@ -347,9 +389,12 @@ branch.
 
 1. The release desk bumps the version on `release/X.Y.Z` to `X.Y.Zrc1`
    (a PR onto the release branch).
-2. Validator gives a Pass at that release-branch head. A Pass is tied to
-   the code at a sha: whichever comes first, an rc publish or the fold
-   into `main`, needs it. Nothing is tagged before it.
+2. After the CI checks for that rc are green, Validator gives a Pass at
+   that release-branch head for the pre-release. A Pass is tied to the
+   code at a sha: whichever comes first, an rc publish or the fold into
+   `main`, needs it. Nothing is tagged before it. The final release still
+   follows the [release pipeline order](#release-pipeline-order): any
+   final Validator review starts only after the final fold CI is green.
 3. The release desk tags `vX.Y.ZrcN` on the passed release-branch head.
    The release workflow on that branch runs the release pass gate and
    publishes the rc to real PyPI through trusted publishing. An rc tag
@@ -381,12 +426,14 @@ keeps its current flow, with no rc: the repo's remeasure desk
 before PyPI. Auditor and Boxwatch also remeasure after each new release
 ships. No repo uses TestPyPI; it is dropped everywhere.
 
-## One validator Pass, then fold into main
+## Open the fold PR, then one validator Pass, then merge into main
 
 The validator Pass is pinned to a version label. Any merge into `main`
 needs that Pass, together with the Windows job. Prefer to do this once
-per release, on the release-branch fold. If a PR lands on `main` alone,
-it still needs both.
+per release, on the release-branch fold, after all of the fold PR's CI is
+green ([release pipeline order](#release-pipeline-order)). If a PR lands
+on `main` alone, it still needs both, and Validator reviews it only after
+its CI is green.
 
 ## No PyPI publish without a Validator Pass
 
@@ -468,7 +515,9 @@ differ, listed in each repo's `ci/gate.toml`.
   judge as [reuse-pass.md](reuse-pass.md) shows. A bare skip is red.
 - **Shared baseline jobs.** `ci-core.yml` runs hygiene, hidden_code and
   the pin and drift checks first, then the planned test, CodeQL (python
-  and actions), pack and actionlint jobs, and `validator` when planned.
+  and actions), pack, actionlint and protocol conformance jobs. When
+  planned, `validator` runs last, only after those jobs succeeded or were
+  intentionally skipped, and before `core_gate`.
   PR text runs in the separate workflow.
 - **Pack jobs.** The `pack` job in `ci-core.yml` builds the sdist and
   wheel, dated by the commit, and runs `tools/check_pack.py` on the dist.
@@ -496,7 +545,7 @@ repo-context-optimizer. Its first release is `0.1.0`.
   bypass) and `release tags` (`v*`), copied from the live
   repo-context-optimizer rulesets. `main` requires a pull request,
   `ci_gate` and the merge queue. The validator Pass on a merge into
-  `main` is still required by the release desk before the fold.
+  `main` is still required by the release desk before merging the fold PR, after fold CI is green.
 - **CI.** On `main`, a thin `ci.yml` calls `ci-core.yml`, with separate
   `pr_text.yml` and daily non-blocking `pytest-os.yml` workflows.
   `ci/gate.toml` plans the shared tests, Windows, `pack`, CodeQL and

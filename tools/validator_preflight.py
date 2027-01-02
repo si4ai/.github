@@ -61,6 +61,8 @@ def resolve_target(
     else:
         raise wc.WorkflowError("provide either --pr NUM or --branch NAME")
 
+    result_extra = {"pr_base_ref": str(data["base"]["ref"])} if pr is not None else {}
+
     if expected_sha:
         if not wc.SHORT_SHA_RE.match(expected_sha):
             raise wc.WorkflowError(f"invalid --sha value: {expected_sha}")
@@ -78,6 +80,7 @@ def resolve_target(
         "sha": head_sha,
         "title": title,
         "state": state,
+        **result_extra,
     }
 
 
@@ -169,6 +172,137 @@ def run_hostline(
     }
 
 
+def require_fold_ci(
+    repo: str,
+    pr: int,
+    target: dict[str, Any],
+    statuses: list[Any],
+    check_runs: list[Any],
+    logs_dir: Path,
+    *,
+    runner: Callable[..., Any] = wc.run_cmd,
+    context: str = "validator",
+) -> None:
+    """Refuse a fold review unless the pull request's own CI is fully green."""
+    sha = target["sha"]
+    failures: list[str] = []
+    pending: list[str] = []
+
+    def judge_item(name: str, item: dict[str, Any], allowed: tuple[str, ...]) -> bool:
+        if item.get("status") != "completed":
+            pending.append(f"{name}: {item.get('status') or 'pending'}")
+            return False
+        conclusion = item.get("conclusion")
+        if conclusion not in allowed:
+            failures.append(f"{name}: {conclusion or 'unknown'}")
+            return False
+        return True
+
+    payload = wc.gh_api_json(
+        f"repos/{repo}/actions/runs?head_sha={sha}&event=pull_request&per_page=100",
+        runner=runner,
+        log_path=logs_dir / "fold-workflow-runs.json",
+        paginate=True,
+    )
+    if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+        raise wc.WorkflowError(
+            f"fold CI is not green on {sha[:12]}: no readable pull request workflow runs"
+            + "\n" + wc.next_pr(repo, pr, "ci wait"),
+            exit_code=2,
+        )
+
+    # A merge queue, a push or another PR on the same commit cannot stand in
+    # for the fold PR's own CI.
+    latest: dict[str, dict[str, Any]] = {}
+    for item in payload["workflow_runs"]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("event") != "pull_request" or str(item.get("head_sha") or "").lower() != sha.lower():
+            continue
+        if item.get("head_branch") and item.get("head_branch") != target["head_ref"]:
+            continue
+        linked = item.get("pull_requests") or []
+        if linked and not any(isinstance(p, dict) and p.get("number") == pr for p in linked):
+            continue
+        key = str(item.get("workflow_id") or item.get("path") or item.get("name") or item.get("id"))
+        prev = latest.get(key)
+        if prev is None or int(item.get("id") or 0) > int(prev.get("id") or 0):
+            latest[key] = item
+
+    ci_found = False
+    ok = ("success", "neutral", "skipped")
+    for item in latest.values():
+        name = str(item.get("name") or item.get("path") or "workflow")
+        is_ci = str(item.get("path") or "").split("@", 1)[0] == ".github/workflows/ci.yml"
+        ci_found = ci_found or is_ci
+        green = judge_item(name, item, ("success",) if is_ci else ok)
+        if item.get("status") != "completed" or item.get("conclusion") == "skipped":
+            continue
+        jobs_payload = wc.gh_api_json(
+            f"repos/{repo}/actions/runs/{item['id']}/jobs?filter=latest&per_page=100",
+            runner=runner,
+            log_path=logs_dir / f"fold-jobs-{item['id']}.json",
+            paginate=True,
+        )
+        jobs = jobs_payload.get("jobs") if isinstance(jobs_payload, dict) else None
+        if not isinstance(jobs, list):
+            failures.append(f"{name}: no readable jobs")
+            continue
+        for job in jobs:
+            if not isinstance(job, dict):
+                failures.append(f"{name}: unreadable job")
+                continue
+            judge_item(str(job.get("name") or "job"), job, ok)
+        if is_ci and green:
+            gates = [j for j in jobs if isinstance(j, dict) and j.get("name") == "ci_gate"]
+            if not gates or any(
+                j.get("status") != "completed" or j.get("conclusion") != "success" for j in gates
+            ):
+                failures.append("ci_gate: missing or not successful")
+    if not ci_found:
+        pending.append("ci: no pull request workflow run")
+
+    # Checks from apps other than GitHub Actions, and other commit statuses.
+    external: dict[tuple[str, str], dict[str, Any]] = {}
+    for check in check_runs:
+        if not isinstance(check, dict):
+            continue
+        app = str((check.get("app") or {}).get("slug") or "")
+        if not app or app == "github-actions":
+            continue
+        name = str(check.get("name") or "")
+        if name in ("validator", context):
+            continue
+        key = (app, name)
+        prev = external.get(key)
+        if prev is None or int(check.get("id") or 0) > int(prev.get("id") or 0):
+            external[key] = check
+    for (_, name), check in external.items():
+        judge_item(name, check, ok)
+
+    contexts: dict[str, list[dict[str, Any]]] = {}
+    for st in statuses:
+        if isinstance(st, dict):
+            name = str(st.get("context") or "")
+            if name not in ("validator", context):
+                contexts.setdefault(name, []).append(st)
+    for name, entries in sorted(contexts.items()):
+        state = wc.latest_status(entries).get("state")
+        if state == "pending":
+            pending.append(f"status {name}: pending")
+        elif state != "success":
+            failures.append(f"status {name}: {state or 'unknown'}")
+
+    if failures or pending:
+        raise wc.WorkflowError(
+            f"fold CI is {'not green' if failures else 'pending'} on {sha[:12]}: "
+            + "; ".join(failures + pending)
+            + ". Validator runs only after every fold CI check is green."
+            + "\n" + wc.next_pr(repo, pr, "ci wait"),
+            exit_code=2 if failures else 3,
+        )
+
+
 def run_preflight(
     args: argparse.Namespace,
     *,
@@ -222,9 +356,6 @@ def run_preflight(
             message += "\n" + wc.next_pr(args.repo, args.pr, "pr status")
         raise wc.WorkflowError(message, exit_code=2)
 
-    if inflight_path is not None:
-        wc.append_inflight(inflight_path, "RUNNING", [args.repo, target["ref_label"], sha])
-
     checks_payload = wc.gh_api_json(
         f"repos/{args.repo}/commits/{sha}/check-runs?per_page=100",
         runner=runner,
@@ -233,6 +364,22 @@ def run_preflight(
     )
     check_runs = (checks_payload or {}).get("check_runs", []) if isinstance(checks_payload, dict) else []
     ci_summary = wc.summarize_check_runs(check_runs)
+
+    actual_base = target.pop("pr_base_ref", base_ref)
+    if args.pr is not None and target["head_ref"].startswith("release/") and actual_base == "main":
+        require_fold_ci(
+            args.repo,
+            args.pr,
+            target,
+            statuses or [],
+            check_runs,
+            logs_dir,
+            runner=runner,
+            context=args.context,
+        )
+
+    if inflight_path is not None:
+        wc.append_inflight(inflight_path, "RUNNING", [args.repo, target["ref_label"], sha])
 
     wc.require_clean_checkout(workdir / "repo", runner=runner, log_path=logs_dir / "pre-status.log")
     repo_dir = wc.ensure_clean_checkout(

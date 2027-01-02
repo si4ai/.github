@@ -978,9 +978,40 @@ jobs:
           fi
           actionlint
 
+  # Validator runs last: every other core CI job must finish first.
+  # A skipped job is allowed only when it was not planned or reuse recorded
+  # an earlier pass; core_gate proves that reuse evidence again.
   validator:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator')
+    needs:
+      - select
+      - hygiene
+      - hidden_code
+      - reuse
+      - pytest
+      - pytest_py311
+      - pytest_py313
+      - pytest_windows
+      - codeql_python
+      - codeql_actions
+      - pack
+      - actionlint
+      - protocol_conformance
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      contains(fromJSON(needs.select.outputs.plan || '[]'), 'validator') &&
+      (needs.hygiene.result == 'success' || (needs.hygiene.result == 'skipped' && !contains(fromJSON(needs.select.outputs.plan || '[]'), 'hygiene'))) &&
+      (needs.hidden_code.result == 'success' || (needs.hidden_code.result == 'skipped' && !contains(fromJSON(needs.select.outputs.plan || '[]'), 'hidden_code'))) &&
+      (needs.reuse.result == 'success' || (needs.reuse.result == 'skipped' && !contains(fromJSON(needs.select.outputs.plan || '[]'), 'reuse'))) &&
+      (needs.pytest.result == 'success' || (needs.pytest.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').pytest != '')))) &&
+      (needs.pytest_py311.result == 'success' || (needs.pytest_py311.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py311') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').pytest_py311 != '')))) &&
+      (needs.pytest_py313.result == 'success' || (needs.pytest_py313.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py313') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').pytest_py313 != '')))) &&
+      (needs.pytest_windows.result == 'success' || (needs.pytest_windows.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows != '')))) &&
+      (needs.codeql_python.result == 'success' || (needs.codeql_python.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_python') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').codeql_python != '')))) &&
+      (needs.codeql_actions.result == 'success' || (needs.codeql_actions.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_actions') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').codeql_actions != '')))) &&
+      (needs.pack.result == 'success' || (needs.pack.result == 'skipped' && (!contains(fromJSON(needs.select.outputs.plan || '[]'), 'pack') || (needs.reuse.result == 'success' && fromJSON(needs.reuse.outputs.passed || '{}').pack != '')))) &&
+      (needs.actionlint.result == 'success' || (needs.actionlint.result == 'skipped' && !contains(fromJSON(needs.select.outputs.plan || '[]'), 'actionlint'))) &&
+      needs.protocol_conformance.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

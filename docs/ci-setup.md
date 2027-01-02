@@ -25,9 +25,12 @@ workflow here, then roll the new pin out to every repo.
    `select`. If a pre-CI check fails, no test, CodeQL or pack job starts.
 2. **Heavy jobs.** Linux `pytest` (3.10), `pytest_py311`,
    `pytest_py313`, `pytest_windows`, `codeql_python`, `codeql_actions`
-   and `pack` run when planned and not reused. `actionlint` and
-   `validator` also depend on `select`. When `actionlint` is not
+   and `pack` run when planned and not reused. `actionlint` also depends
+   on `select`. When `actionlint` is not
    installed, its job installs a pinned version and verifies its sha256.
+   When planned, `validator` runs after all of these jobs and the shared
+   `protocol_conformance` job, only if every one succeeded or was
+   intentionally skipped.
 3. **Core gate.** `core_gate` (`if: always()`) runs
    `tools/gate_plan.py judge --core-only` and proves reused skips again.
    A planned core job that `ci-core.yml` does not implement, such as
@@ -195,8 +198,9 @@ pull request waits for a check that never runs.
 
 ## The Validator pass runs only on merges into `main`
 
-A Validator pass measures a whole release branch once, at the fold into
-`main`. It is not part of the card loop. The `validator` status is
+A Validator pass measures a whole release branch once, after Release has
+opened the fold PR into `main` and every fold CI check is green
+([release pipeline order](release-flow.md#release-pipeline-order)). It is not part of the card loop. The `validator` status is
 required by the `main` ruleset only. The release ruleset does not require
 it. Jobs that belong to the pass (rco's `readme_ledger` and full pytest
 run) start only for a pull request from `release/**` into `main` or a
@@ -427,8 +431,8 @@ from a separate scheduled or manual workflow
 | :--- | :--- | :--- | :--- |
 | `agent-efficiency-dashboard` | Shared stack on `main`: thin `ci.yml`, separate `pr_text.yml` and daily `pytest-os.yml`. No merge queue. | CLI smoke checks | none required by a ruleset |
 | `the-mill` | Shared stack on `release/0.9.7`; `main` keeps the older caller until that fold | `pytest_sql` / `sql_book`, `protocol_select` (SPIN), `mill_cli_smoke` | `validator` and `validator_pass` |
-| `repo-context-optimizer` | Shared stack on `main` | `readme_ledger`, `config_tamper`, `protocol_select` | Validator Pass required by Release before the fold |
-| `hybrid-classifier` | Shared stack on `main` | `protocol_conformance` | Validator Pass required by Release before the fold |
+| `repo-context-optimizer` | Shared stack on `main` | `readme_ledger`, `config_tamper`, `protocol_select` | Validator Pass required by Release to merge the fold PR, after fold CI is green |
+| `hybrid-classifier` | Shared stack on `main` | `protocol_conformance` | Validator Pass required by Release to merge the fold PR, after fold CI is green |
 | `md2xarticle` | Shared stack on `release/0.2.1`; `main` keeps the older caller until that fold | `offline` | Validator pass by the `grok-bot` desk |
 | `si4ai/.github` | Own `ci.yml`; calls its local `ci-core.yml` as the live `core_fixture` | workflow and policy fixture suite | none (merges on green CI) |
 

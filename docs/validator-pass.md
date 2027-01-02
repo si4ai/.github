@@ -53,6 +53,42 @@ it or the `validator` status in the main ruleset so the merge queue
 enforces the verdict; which one is a ruleset decision for the human. The
 validator app must be installed on the repo to post its status.
 
+## Validator runs last
+
+Across every si4ai repo, the final RC review follows this order
+([release pipeline order](release-flow.md#release-pipeline-order)):
+
+1. Builder lands all release PRs onto `release/X.Y.Z` with green PR CI.
+2. The product dogfood or pre-ship outcome desk (Gardener, Boxwatch or
+   Auditor) gives GO on `release/X.Y.Z`.
+3. Release bumps the version and `CHANGELOG.md` and opens the fold PR
+   `release/X.Y.Z` into `main` **FIRST**. Release waits until **100% of
+   fold CI is green**, including `pytest_windows`, the full Python
+   3.10/3.11/3.13 matrix, `pack`, `hygiene`, CodeQL,
+   `protocol_conformance`, repo-specific checks, `pr_text` and `ci_gate`.
+   If any fold check fails, Builder fixes it onto `release/X.Y.Z`, and
+   fold CI must re-run green before Validator is woken.
+4. **Validator runs LAST** on that green fold PR head SHA: one RC pass,
+   with no early or repeated validation caused by a fold-only CI failure.
+5. After Validator posts PASS on that exact head SHA, Release enqueues or
+   merges the fold PR, tags `vX.Y.Z`, and publishes to PyPI.
+
+In `.github/workflows/ci-core.yml`, the planned `validator` job depends
+on `select`, `hygiene`, `hidden_code`, `reuse`, `pytest`,
+`pytest_py311`, `pytest_py313`, `pytest_windows`, `codeql_python`,
+`codeql_actions`, `pack`, `actionlint` and `protocol_conformance`. It is
+skipped if any of them failed or was cancelled, or was skipped without
+being unplanned or reused. `core_gate` waits for `validator` and judges
+every core job.
+
+For a fold PR, `si4ai validate preflight --repo R --pr N --sha SHA`
+checks the latest pull request run of each workflow on that exact head SHA,
+its jobs, the caller's `ci_gate`, and other checks and statuses. It exits
+2 when CI failed and 3 when CI has not started or is pending, before recording
+the review as running. Green results from an earlier merge queue or push
+on the same commit do not count. Wake Validator for the final pass only
+after fold CI is green.
+
 ## Verdict comment
 
 Alongside posting the `validator` commit status on each PR Pass or
