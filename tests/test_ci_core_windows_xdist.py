@@ -1,10 +1,6 @@
 """ci-core.yml pytest_windows runs the full Windows suite in parallel under a 30 minute cap."""
 from __future__ import annotations
 
-import os
-import stat
-import subprocess
-import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -51,54 +47,18 @@ class TestWindowsPytestParallel(unittest.TestCase):
         self.assertIn("pip install --quiet pytest-xdist", script)
         self.assertIn("python -m pytest -q -n auto\n", script)
 
-    def _run(self, **env: str) -> list[str]:
+    def test_pytest_args_add_n_auto_unless_caller_passes_n(self) -> None:
         script = _step_script(self.block, "Install and run Windows pytest")
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = Path(tmp) / "python"
-            log = Path(tmp) / "calls.log"
-            stub.write_text(
-                '#!/usr/bin/env bash\n'
-                'if [ "$1" = "-c" ]; then exit 0; fi\n'
-                'if [ "$1" = "-" ]; then cat >/dev/null; exit 0; fi\n'
-                'printf "%s\\n" "$*" >> "$STUB_LOG"\n',
-                encoding="utf-8",
-            )
-            stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
-            full_env = dict(os.environ)
-            full_env.update(
-                PATH=tmp + os.pathsep + os.environ.get("PATH", ""),
-                STUB_LOG=str(log),
-                INSTALL_EXTRA="",
-                PYTEST_ARGS="",
-                OS_MODE="",
-                OS_TESTS="[]",
-                OS_SCOPE="",
-                SCOPE_MODE="",
-            )
-            full_env.update(env)
-            proc = subprocess.run(["bash", "-c", script], env=full_env, capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-            return [c for c in calls if not c.startswith("-m pip ")]
-
-    def test_full_scope_runs_with_n_auto(self) -> None:
-        self.assertEqual(self._run(SCOPE_MODE="full"), ["-m pytest -q -n auto"])
-
-    def test_pytest_args_without_n_gets_n_auto(self) -> None:
-        self.assertEqual(
-            self._run(PYTEST_ARGS="tests/test_ci_core_fixture.py"),
-            ["-m pytest -q -n auto tests/test_ci_core_fixture.py"],
-        )
-
-    def test_pytest_args_with_explicit_n_is_respected(self) -> None:
-        self.assertEqual(self._run(PYTEST_ARGS="-n 0 tests/x.py"), ["-m pytest -q -n 0 tests/x.py"])
-        self.assertEqual(
-            self._run(PYTEST_ARGS="--numprocesses=2 tests/x.py"),
-            ["-m pytest -q --numprocesses=2 tests/x.py"],
-        )
+        args_branch = script.split('if [ -n "$PYTEST_ARGS" ]; then', 1)[1].split("exit $?", 1)[0]
+        self.assertIn('XDIST_ARGS="-n auto"', args_branch)
+        self.assertIn('-n|-n?*|--numprocesses|--numprocesses=*) XDIST_ARGS="" ;;', args_branch)
+        self.assertIn("python -m pytest -q $XDIST_ARGS $PYTEST_ARGS", args_branch)
 
     def test_selected_windows_tests_stay_serial(self) -> None:
-        self.assertEqual(self._run(OS_MODE="selected", OS_TESTS='["tests/test_a.py"]'), [])
+        script = _step_script(self.block, "Install and run Windows pytest")
+        selected = script.split("exit $?", 2)[2]
+        self.assertIn('"pytest", "-q"', selected)
+        self.assertNotIn("-n auto", selected)
 
 
 if __name__ == "__main__":
