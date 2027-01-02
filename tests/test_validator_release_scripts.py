@@ -172,6 +172,23 @@ class TestValidatorPreflight(unittest.TestCase):
                     }))
                 if f"commits/{SHA_A}/statuses" in joined:
                     return fake_proc(argv, stdout="[]")
+                if f"repos/{REPO}/actions/runs?" in joined:
+                    return fake_proc(argv, stdout=json.dumps({"workflow_runs": [{
+                        "id": 10,
+                        "workflow_id": 1,
+                        "name": "ci",
+                        "path": ".github/workflows/ci.yml",
+                        "event": "pull_request",
+                        "head_sha": SHA_A,
+                        "head_branch": "release/0.3.3",
+                        "pull_requests": [{"number": 399}],
+                        "status": "completed",
+                        "conclusion": "success",
+                    }]}))
+                if f"repos/{REPO}/actions/runs/10/jobs" in joined:
+                    return fake_proc(argv, stdout=json.dumps({"jobs": [
+                        {"name": "ci_gate", "status": "completed", "conclusion": "success"},
+                    ]}))
                 if f"commits/{SHA_A}/check-runs" in joined:
                     return fake_proc(argv, stdout=json.dumps({
                         "check_runs": [
