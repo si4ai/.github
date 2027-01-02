@@ -1006,7 +1006,11 @@ jobs:
   # Shared protocol conformance (rco conform, repo-context-optimizer >= 0.5.0).
   # Runs in every caller. A repo without conformance.toml skips cleanly.
   # With a manifest: every protocol on a release fold, main, tag, dispatch or
-  # schedule; otherwise only when a relevant file changed (--tier pr --base).
+  # schedule; otherwise only when a model, an include or the manifest changed
+  # (--tier pr --base).
+  # SPIN runs only for changed models, includes or model settings, or when
+  # there is no comparison (dispatch, schedule, missing base). Otherwise rco
+  # runs the remaining conformance checks without spin or gcc.
   # tools/protocol_conform.py decide makes that choice. The job is judged by
   # core_gate directly and is deliberately not added to the plan or to
   # CORE_JOBS, so caller repos that still run their own protocol_conformance
@@ -1081,6 +1085,7 @@ jobs:
         env:
           CONFORM_TIER: ${{ steps.decide.outputs.tier }}
           CONFORM_BASE: ${{ steps.decide.outputs.base }}
+          CONFORM_SPIN: ${{ steps.decide.outputs.spin }}
           CONFORM_LOG: ${{ runner.temp }}/conform.log
         run: python3 .si4ai-github/tools/protocol_conform.py run
 
