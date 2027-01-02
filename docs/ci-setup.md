@@ -33,6 +33,20 @@ workflow here, then roll the new pin out to every repo.
    A planned core job that `ci-core.yml` does not implement, such as
    `pytest_macos` or `pytest_linux_arm64`, fails the gate; it is never
    dropped silently.
+   `core_gate` also judges the shared `protocol_conformance` job directly.
+   That job runs `rco conform` (repo-context-optimizer >= 0.5.0) in every
+   caller. A repo with no `conformance.toml` at its root skips it and stays
+   green. With a manifest, it checks every protocol (`--tier release`) on a
+   release fold into `main`, a merge queue or push on `main`, a `v*` tag,
+   `workflow_dispatch` and `schedule`. On other events it runs
+   `--tier pr --base <event base>` only when a relevant file changed: the
+   manifest, a file it declares (models and their includes, code, tests,
+   traces, anchors), or any file that is not documentation. It installs
+   `spin` and `gcc` only when a non-legacy protocol uses the `spin`
+   backend. The job is not added to the plan or to `CORE_JOBS`, so a repo
+   that still runs its own `protocol_conformance` job keeps its plan,
+   caller gate and drift check unchanged until the pin rollout removes
+   that job. `tools/protocol_conform.py decide` makes the choice.
 4. **Repo-specific jobs and `ci_gate`.** In the caller template, a custom
    job waits for `core` and runs when `pre_ci_ok` is `true` and the
    plan names it. The caller's `ci_gate` (`if: always()`) runs

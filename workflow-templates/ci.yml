@@ -51,6 +51,9 @@ jobs:
     secrets:
       PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
 
+  # Protocol conformance needs no job here: ci-core.yml runs the shared
+  # protocol_conformance job (rco conform) when the repo has a conformance.toml.
+  #
   # Optional repo-specific jobs (must also be declared in ci/gate.toml and listed
   # in ci_gate.needs below):
   #

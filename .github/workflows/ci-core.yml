@@ -1003,6 +1003,87 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: python3 .si4ai-github/tools/check_validator_pass.py
 
+  # Shared protocol conformance (rco conform, repo-context-optimizer >= 0.5.0).
+  # Runs in every caller. A repo without conformance.toml skips cleanly.
+  # With a manifest: every protocol on a release fold, main, tag, dispatch or
+  # schedule; otherwise only when a relevant file changed (--tier pr --base).
+  # tools/protocol_conform.py decide makes that choice. The job is judged by
+  # core_gate directly and is deliberately not added to the plan or to
+  # CORE_JOBS, so caller repos that still run their own protocol_conformance
+  # job keep their plan, caller gate and drift check unchanged until the
+  # pin rollout removes those jobs.
+  protocol_conformance:
+    needs: [select, hygiene, hidden_code]
+    if: >-
+      always() && !cancelled() &&
+      needs.select.result == 'success' &&
+      (needs.hygiene.result == 'success' || needs.hygiene.result == 'skipped') &&
+      (needs.hidden_code.result == 'success' || needs.hidden_code.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .si4ai-github
+          persist-credentials: false
+      - name: Choose whether rco conform runs
+        id: decide
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after || github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+        run: python3 .si4ai-github/tools/protocol_conform.py decide
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.decide.outputs.run == 'true'
+        with:
+          python-version: ${{ inputs.python_version }}
+      - name: Install repo-context-optimizer
+        if: steps.decide.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet "repo-context-optimizer>=0.5.0"
+          rco --version
+      - name: Install spin
+        if: steps.decide.outputs.run == 'true' && steps.decide.outputs.spin == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # spin comes from the Ubuntu archive. The runner image also lists
+          # packages.microsoft.com, and a 403 from that unrelated source makes
+          # apt-get update exit 100. Drop it, and retry the update once.
+          if ! sudo apt-get update; then
+            grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+              | xargs -r sudo rm -f || true
+            sudo apt-get update
+          fi
+          sudo apt-get install -y spin gcc
+      - name: rco conform
+        if: steps.decide.outputs.run == 'true'
+        shell: bash
+        env:
+          CONFORM_TIER: ${{ steps.decide.outputs.tier }}
+          CONFORM_BASE: ${{ steps.decide.outputs.base }}
+          CONFORM_LOG: ${{ runner.temp }}/conform.log
+        run: python3 .si4ai-github/tools/protocol_conform.py run
+
   core_gate:
     needs:
       - select
@@ -1018,6 +1099,7 @@ jobs:
       - pack
       - actionlint
       - validator
+      - protocol_conformance
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
