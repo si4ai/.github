@@ -4,7 +4,8 @@
 flags personal identifiers, secrets, home paths, non-documentation
 addresses, emails outside placeholder domains, title-case name tokens
 that are not ordinary words, typographic marks, byte-order marks, and
-junk files. The default is a range scan: added diff lines, added paths
+junk files, carriage-return line endings (CRLF or bare CR) in text
+blobs, and shlex.split calls without posix=. The default is a range scan: added diff lines, added paths
 (including a byte-order-mark prefix check on those blobs), each commit
 message in the range, and, when an event file is given, the
 pull-request title and body. --staged scans index blobs the same way.
@@ -62,6 +63,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common_allow  # noqa: E402
+import os_bytes  # noqa: E402
 
 DEFAULT_CONFIG_REL = "ci/hygiene.toml"
 DEFAULT_WORDS_REL = "tools/hygiene_words.txt"
@@ -316,6 +318,7 @@ class HygieneConfig:
     deny_list: str | None = None
     selftest_fixture: str = DEFAULT_PLANT_REL
     addresses: tuple[str, ...] = ()
+    os_bytes_allow: tuple[str, ...] = ()
 
 
 def _ipv4_allowed(text: str, extra: tuple[str, ...] = ()) -> bool:
@@ -718,6 +721,9 @@ def load_hygiene_config(
         addresses = _string_list(data, "addresses")
         if addresses is not None:
             cfg = replace(cfg, addresses=addresses)
+        os_allow = _string_list(data, "os_bytes_allow")
+        if os_allow is not None:
+            cfg = replace(cfg, os_bytes_allow=os_allow)
     if roles:
         cfg = replace(cfg, roles=tuple(item.strip() for item in roles if item.strip()))
     if words_file:
@@ -1116,6 +1122,9 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
                 raise OSError(f"cannot read blob {entry.oid}: {exc}") from exc
             if blob_has_bom(blob):
                 findings.append(Finding(kind="byte-order mark", where=f"git commit {short}: {entry.path}:1"))
+            if not path_is_under(entry.path, cfg.exclude):
+                for kind, line in os_bytes.blob_findings(entry.path, blob, cfg.os_bytes_allow):
+                    findings.append(Finding(kind=kind, where=f"git commit {short}: {entry.path}:{line}"))
         findings.extend(_located_findings(
             f"git commit {short} diff", added, [_historical(loc, short) for loc in locations],
             allow, vocab, deny=deny, addresses=cfg.addresses, shadow_source="range",
@@ -1171,6 +1180,8 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
             raise OSError(f"cannot read staged blob {entry.oid}: {exc}") from exc
         if blob_has_bom(blob):
             findings.append(Finding(kind="byte-order mark", where=f"{entry.path}:1"))
+        for kind, line in os_bytes.blob_findings(entry.path, blob, cfg.os_bytes_allow):
+            findings.append(Finding(kind=kind, where=f"{entry.path}:{line}"))
         if b"\0" in blob[:8000]:
             continue
         if path_is_under(entry.path, cfg.marks_allowed):
@@ -1361,6 +1372,8 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             continue
         if blob_has_bom(data):
             findings.append(Finding(kind="byte-order mark", where=f"{where}:1"))
+        for kind, line in os_bytes.shlex_findings(where, data, cfg.os_bytes_allow):
+            findings.append(Finding(kind=kind, where=f"{where}:{line}"))
         if len(data) > MAX_BYTES or b"\0" in data[:8192]:
             continue
         try:
@@ -1371,6 +1384,39 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             if item.kind.startswith("typographic mark") and path_is_under(where, cfg.marks_allowed):
                 continue
             findings.append(item)
+    findings.extend(_index_line_ending_findings(root, cfg))
+    return findings
+
+
+def _index_line_ending_findings(root: Path, cfg: HygieneConfig) -> list[Finding]:
+    """Line endings of tracked files, read from index blobs, for --tree.
+
+    The work tree is not used here: a Windows checkout may convert LF to
+    CRLF on disk, and text writes in tests do the same, while the blob
+    keeps the bytes that are committed. Outside a git work tree there is
+    no index, so no line-ending finding is reported.
+    """
+    try:
+        raw = _git(root, "ls-files", "-s", "-z")
+    except OSError:
+        return []
+    findings: list[Finding] = []
+    for record in raw.split(b"\0"):
+        if not record or b"\t" not in record:
+            continue
+        meta, path_b = record.split(b"\t", 1)
+        fields = meta.decode("ascii", "replace").split()
+        if len(fields) < 3 or not fields[0].startswith("100") or fields[2] != "0":
+            continue
+        path = path_b.decode("utf-8", "replace")
+        if path_is_under(path, cfg.exclude):
+            continue
+        try:
+            blob = _git(root, "cat-file", "blob", fields[1])
+        except OSError:
+            continue
+        for kind, line in os_bytes.line_ending_findings(path, blob, cfg.os_bytes_allow):
+            findings.append(Finding(kind=kind, where=f"{path}:{line}"))
     return findings
 
 
