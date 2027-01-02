@@ -4,7 +4,8 @@
 flags personal identifiers, secrets, home paths, non-documentation
 addresses, emails outside placeholder domains, title-case name tokens
 that are not ordinary words, typographic marks, byte-order marks, and
-junk files. The default is a range scan: added diff lines, added paths
+junk files, carriage-return line endings (CRLF or bare CR) in text
+blobs, and shlex.split calls without posix=. The default is a range scan: added diff lines, added paths
 (including a byte-order-mark prefix check on those blobs), each commit
 message in the range, and, when an event file is given, the
 pull-request title and body. --staged scans index blobs the same way.
@@ -62,6 +63,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common_allow  # noqa: E402
+import os_bytes  # noqa: E402
 
 DEFAULT_CONFIG_REL = "ci/hygiene.toml"
 DEFAULT_WORDS_REL = "tools/hygiene_words.txt"
@@ -316,6 +318,7 @@ class HygieneConfig:
     deny_list: str | None = None
     selftest_fixture: str = DEFAULT_PLANT_REL
     addresses: tuple[str, ...] = ()
+    os_bytes_allow: tuple[str, ...] = ()
 
 
 def _ipv4_allowed(text: str, extra: tuple[str, ...] = ()) -> bool:
@@ -718,6 +721,9 @@ def load_hygiene_config(
         addresses = _string_list(data, "addresses")
         if addresses is not None:
             cfg = replace(cfg, addresses=addresses)
+        os_allow = _string_list(data, "os_bytes_allow")
+        if os_allow is not None:
+            cfg = replace(cfg, os_bytes_allow=os_allow)
     if roles:
         cfg = replace(cfg, roles=tuple(item.strip() for item in roles if item.strip()))
     if words_file:
@@ -1116,6 +1122,9 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
                 raise OSError(f"cannot read blob {entry.oid}: {exc}") from exc
             if blob_has_bom(blob):
                 findings.append(Finding(kind="byte-order mark", where=f"git commit {short}: {entry.path}:1"))
+            if not path_is_under(entry.path, cfg.exclude):
+                for kind, line in os_bytes.blob_findings(entry.path, blob, cfg.os_bytes_allow):
+                    findings.append(Finding(kind=kind, where=f"git commit {short}: {entry.path}:{line}"))
         findings.extend(_located_findings(
             f"git commit {short} diff", added, [_historical(loc, short) for loc in locations],
             allow, vocab, deny=deny, addresses=cfg.addresses, shadow_source="range",
@@ -1171,6 +1180,8 @@ def scan_staged(root: Path, cfg: HygieneConfig) -> list[Finding]:
             raise OSError(f"cannot read staged blob {entry.oid}: {exc}") from exc
         if blob_has_bom(blob):
             findings.append(Finding(kind="byte-order mark", where=f"{entry.path}:1"))
+        for kind, line in os_bytes.blob_findings(entry.path, blob, cfg.os_bytes_allow):
+            findings.append(Finding(kind=kind, where=f"{entry.path}:{line}"))
         if b"\0" in blob[:8000]:
             continue
         if path_is_under(entry.path, cfg.marks_allowed):
@@ -1361,6 +1372,8 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             continue
         if blob_has_bom(data):
             findings.append(Finding(kind="byte-order mark", where=f"{where}:1"))
+        for kind, line in os_bytes.blob_findings(where, data, cfg.os_bytes_allow):
+            findings.append(Finding(kind=kind, where=f"{where}:{line}"))
         if len(data) > MAX_BYTES or b"\0" in data[:8192]:
             continue
         try:
