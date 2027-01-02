@@ -234,10 +234,25 @@ class RepoTests(unittest.TestCase):
     def test_tree_reports_crlf_and_shlex(self):
         self.write("docs/notes.md", b"one" + CRLF)
         self.write("src/cli.py", b"import shlex\ncmd = shlex.split(raw)\n")
+        self.git("add", "-A")
         proc = self.run_cli("--tree", "--strict")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("docs/notes.md:1", proc.stdout)
         self.assertIn("shlex.split without posix= in src/cli.py:2", proc.stdout)
+
+    def test_tree_reads_line_endings_from_index_not_work_tree(self):
+        # a Windows checkout or a text-mode write can put CRLF on disk only
+        self.write("docs/disk.md", b"one" + LF)
+        self.git("add", "-A")
+        self.write("docs/disk.md", b"one" + CRLF)
+        proc = self.run_cli("--tree", "--strict")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.write("docs/blob.md", b"one" + CRLF)
+        self.git("add", "-A")
+        self.write("docs/blob.md", b"one" + LF)
+        proc = self.run_cli("--tree", "--strict")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("docs/blob.md:1", proc.stdout)
 
     def test_bom_still_reported_once(self):
         self.write("docs/bom.md", b"\xef\xbb\xbfhello\n")

@@ -1372,7 +1372,7 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             continue
         if blob_has_bom(data):
             findings.append(Finding(kind="byte-order mark", where=f"{where}:1"))
-        for kind, line in os_bytes.blob_findings(where, data, cfg.os_bytes_allow):
+        for kind, line in os_bytes.shlex_findings(where, data, cfg.os_bytes_allow):
             findings.append(Finding(kind=kind, where=f"{where}:{line}"))
         if len(data) > MAX_BYTES or b"\0" in data[:8192]:
             continue
@@ -1384,6 +1384,39 @@ def scan_tree(root: Path, cfg: HygieneConfig) -> list[Finding]:
             if item.kind.startswith("typographic mark") and path_is_under(where, cfg.marks_allowed):
                 continue
             findings.append(item)
+    findings.extend(_index_line_ending_findings(root, cfg))
+    return findings
+
+
+def _index_line_ending_findings(root: Path, cfg: HygieneConfig) -> list[Finding]:
+    """Line endings of tracked files, read from index blobs, for --tree.
+
+    The work tree is not used here: a Windows checkout may convert LF to
+    CRLF on disk, and text writes in tests do the same, while the blob
+    keeps the bytes that are committed. Outside a git work tree there is
+    no index, so no line-ending finding is reported.
+    """
+    try:
+        raw = _git(root, "ls-files", "-s", "-z")
+    except OSError:
+        return []
+    findings: list[Finding] = []
+    for record in raw.split(b"\0"):
+        if not record or b"\t" not in record:
+            continue
+        meta, path_b = record.split(b"\t", 1)
+        fields = meta.decode("ascii", "replace").split()
+        if len(fields) < 3 or not fields[0].startswith("100") or fields[2] != "0":
+            continue
+        path = path_b.decode("utf-8", "replace")
+        if path_is_under(path, cfg.exclude):
+            continue
+        try:
+            blob = _git(root, "cat-file", "blob", fields[1])
+        except OSError:
+            continue
+        for kind, line in os_bytes.line_ending_findings(path, blob, cfg.os_bytes_allow):
+            findings.append(Finding(kind=kind, where=f"{path}:{line}"))
     return findings
 
 
