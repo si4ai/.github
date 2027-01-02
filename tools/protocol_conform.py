@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -215,7 +216,10 @@ def decide(root: Path, env: dict[str, str]) -> dict[str, str]:
 def run(env: dict[str, str]) -> int:
     tier = env.get("CONFORM_TIER") or "pr"
     base = env.get("CONFORM_BASE") or ""
-    cmd = ["rco", "conform", "--tier", tier, "--log", env.get("CONFORM_LOG") or "conform.log"]
+    exe = shutil.which("rco") or "rco"
+    cmd = [exe, "conform", "--tier", tier, "--log", env.get("CONFORM_LOG") or "conform.log"]
+    if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
+        cmd = [os.environ.get("COMSPEC") or "cmd.exe", "/c", *cmd]
     if base:
         cmd += ["--base", base]
     print("+", " ".join(cmd), flush=True)
