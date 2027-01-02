@@ -293,6 +293,33 @@ def select_for_changes(
     }
 
 
+def drop_deleted_tests(res: dict, files: list[str], root: Path) -> dict:
+    """Do not pass deleted test files to pytest.
+
+    Only a target whose file changed and is absent from the current checkout is
+    dropped. Other missing targets stay, so a wrong path_map still fails.
+    When no selected test remains, run the full suite.
+    """
+    changed = set(files)
+
+    def deleted(target: str) -> bool:
+        path = target.split("::", 1)[0]
+        return path in changed and not (root / path).exists()
+
+    out = dict(res)
+    for key in ("selected_tests", "mapped_tests"):
+        if key in res:
+            out[key] = [t for t in res[key] if not deleted(t)]
+    if res.get("selected_tests") and not out["selected_tests"] and res.get("pytest_mode") in ("selected", "mapped"):
+        out["pytest_mode"] = "full"
+        out["flags"] = {**(res.get("flags") or {}), "pytest": "true"}
+        out["pytest_fallback_reason"] = "every selected test file was deleted; falling back to full pytest"
+    removed = [t for t in res.get("selected_tests", []) if deleted(t)]
+    if removed:
+        print("deleted tests not selected: " + ", ".join(removed), file=sys.stderr)
+    return out
+
+
 def compute_scope_mode(env: dict[str, str], pytest_mode: str = "") -> str:
     """policy #2: deterministic scope_mode shared by PR, merge_group, and push.
 
@@ -604,6 +631,7 @@ def main(argv: list[str]) -> int:
 
         files = sorted({f.strip().removeprefix("./") for f in changed if f and f.strip()})
         res = cc.apply_narrowing(res, files, root, dict(os.environ), load_select_config(root))
+        res = drop_deleted_tests(res, files, root)
         print(f"change class: {res.get('change_class', 'paths')}", file=sys.stderr)
         if res.get("pin_change"):
             print(f"pin change: {res['pin_change']['reason']}", file=sys.stderr)
