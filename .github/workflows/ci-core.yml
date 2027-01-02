@@ -684,7 +684,7 @@ jobs:
       contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows') &&
       (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == '')
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -743,13 +743,22 @@ jobs:
           if ! python -c "import pytest" >/dev/null 2>&1; then
             python -m pip install --quiet pytest
           fi
+          # Full-suite folds run thousands of tests; parallel workers keep
+          # Windows inside the job timeout.
+          python -c "import xdist" >/dev/null 2>&1 || python -m pip install --quiet pytest-xdist
           if [ -n "$PYTEST_ARGS" ]; then
+            XDIST_ARGS="-n auto"
+            for arg in $PYTEST_ARGS; do
+              case "$arg" in
+                -n|-n?*|--numprocesses|--numprocesses=*) XDIST_ARGS="" ;;
+              esac
+            done
             # shellcheck disable=SC2086
-            python -m pytest -q $PYTEST_ARGS
+            python -m pytest -q $XDIST_ARGS $PYTEST_ARGS
             exit $?
           fi
           if [ "$OS_SCOPE" = "full" ] || [ "$SCOPE_MODE" = "full" ] || [ "$OS_MODE" = "full" ]; then
-            python -m pytest -q
+            python -m pytest -q -n auto
             exit $?
           fi
           python - <<'PY'
