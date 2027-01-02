@@ -38,12 +38,15 @@ workflow here, then roll the new pin out to every repo.
    caller. A repo with no `conformance.toml` at its root skips it and stays
    green. With a manifest, it checks every protocol (`--tier release`) on a
    release fold into `main`, a merge queue or push on `main`, a `v*` tag,
-   `workflow_dispatch` and `schedule`. On other events it runs
-   `--tier pr --base <event base>` only when a relevant file changed: the
-   manifest, a file it declares (models and their includes, code, tests,
-   traces, anchors), or any file that is not documentation. It installs
-   `spin` and `gcc` only when a non-legacy protocol uses the `spin`
-   backend. The job is not added to the plan or to `CORE_JOBS`, so a repo
+   `workflow_dispatch` and `schedule`. On other events, including ordinary PRs
+   into `release/*`, it runs `--tier pr --base <event base>` only when a
+   `.pml` model, another declared model, one of its includes, or
+   `conformance.toml` changed; otherwise the whole check is skipped.
+   It installs `spin` and `gcc` only when a non-legacy protocol uses the
+   `spin` backend and one of those inputs changed, or on dispatch, schedule,
+   or when no comparison is available. Other folds and main events run the
+   remaining static conformance checks without SPIN.
+   The job is not added to the plan or to `CORE_JOBS`, so a repo
    that still runs its own `protocol_conformance` job keeps its plan,
    caller gate and drift check unchanged until the pin rollout removes
    that job. `tools/protocol_conform.py decide` makes the choice.

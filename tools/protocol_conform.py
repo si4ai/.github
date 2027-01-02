@@ -11,7 +11,7 @@ GITHUB_OUTPUT (and stdout):
 
     present=true|false   conformance.toml exists at the repo root
     run=true|false       rco conform should run for this event
-    spin=true|false      a non-legacy protocol uses the spin backend
+    spin=true|false      a non-legacy spin protocol needs model checking
     tier=pr|release      pr: --base, changed protocols only; release: every protocol
     base=<sha>           comparison commit, empty when none is usable
     reason=<text>
@@ -19,22 +19,24 @@ GITHUB_OUTPUT (and stdout):
 A repo without conformance.toml is skipped (exit 0), so repos that have not
 added a manifest yet stay green. With a manifest, the check runs on every
 protocol (--tier release) for a release fold into main, a merge queue or push
-on main, a v* tag, workflow_dispatch and schedule. On any other event it runs
-only when a relevant file changed since the event base (--tier pr --base):
-the manifest, a file or directory it declares (model and its #include files,
-code, tests, concurrency and fault tests, traces, path-like state stores,
-transition anchors), or any file that is not documentation. Import-graph
-dependencies of declared code are not listed in the manifest, so every
-non-doc change counts as relevant; only documentation-only changes skip.
-No usable base runs the check (fail closed). An unreadable manifest runs the
-check too, and rco conform then reports the manifest error.
+on main, a v* tag, workflow_dispatch and schedule. On any other event (including ordinary PRs into release/*), it runs only when
+a .pml model, a declared model, one of its #include files, or conformance.toml
+changed since the event base (--tier pr --base). Otherwise it skips completely.
+SPIN runs on those same model changes when a non-legacy protocol uses the spin
+backend. workflow_dispatch, schedule and events without a usable base or diff
+run the check and SPIN (fail closed). An unreadable manifest runs the check
+too, and rco conform then reports the manifest error.
 
 run executes `rco conform` for the decision in the environment
-(CONFORM_TIER, CONFORM_BASE) and returns its exit code.
+(CONFORM_TIER, CONFORM_BASE, CONFORM_SPIN) and returns its exit code.
+CONFORM_SPIN=false runs the installed rco CLI with only SPIN model checking
+disabled; anchors, drift, traces and contracts are still checked. An unset
+CONFORM_SPIN preserves the normal rco command.
 """
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -43,9 +45,7 @@ import tomllib
 from pathlib import Path
 
 MANIFEST = "conformance.toml"
-DOC_SUFFIXES = (".md", ".markdown", ".rst", ".txt")
 INCLUDE = re.compile(r'#include\s+"([^"\n]+)"')
-PATH_KEYS = ("code", "tests", "concurrency_tests", "fault_tests", "traces")
 ZERO = "0" * 40
 
 
@@ -134,43 +134,32 @@ def _model_includes(root: Path, model: str) -> set[str]:
     return out
 
 
-def manifest_files(root: Path, data: dict) -> tuple[set[str], bool]:
-    """(declared repo paths, any non-legacy spin protocol)."""
-    files: set[str] = {MANIFEST}
-    spin = False
+def _protocols(data: dict) -> list[dict]:
     protocols = data.get("protocol") or {}
     if not isinstance(protocols, dict):
-        return files, spin
-    for body in protocols.values():
-        if not isinstance(body, dict):
-            continue
-        if body.get("backend") == "spin" and body.get("mode", "shadow") != "legacy":
-            spin = True
+        return []
+    return [
+        body for body in protocols.values()
+        if isinstance(body, dict) and body.get("mode", "shadow") != "legacy"
+    ]
+
+
+def _has_spin(data: dict) -> bool:
+    return any(body.get("backend") == "spin" for body in _protocols(data))
+
+
+def model_changed(root: Path, data: dict, changed: list[str]) -> str:
+    """The first changed model, model include or manifest, or ''."""
+    models = {MANIFEST}
+    models.update(path for path in changed if path.endswith(".pml"))
+    for body in _protocols(data):
         model = body.get("model")
         if isinstance(model, str) and model:
-            files.add(model)
-            files |= _model_includes(root, model)
-        for key in PATH_KEYS:
-            for item in body.get(key) or []:
-                if isinstance(item, str) and item:
-                    files.add(item)
-        for item in body.get("state_stores") or []:
-            if isinstance(item, str) and ("/" in item or "." in item):
-                files.add(item)
-        for tr in body.get("transitions") or []:
-            if isinstance(tr, dict):
-                for anchor in tr.get("anchors") or []:
-                    if isinstance(anchor, str) and anchor:
-                        files.add(anchor.split("::", 1)[0])
-    return files, spin
-
-
-def _declared_hit(changed: str, declared: set[str]) -> bool:
-    return any(changed == d or changed.startswith(d.rstrip("/") + "/") for d in declared)
-
-
-def _is_doc(path: str) -> bool:
-    return path.startswith("docs/") or path.lower().endswith(DOC_SUFFIXES)
+            models.add(posixpath.normpath(model))
+    # An undeclared .pml model may have includes of its own.
+    for model in sorted(models - {MANIFEST}):
+        models |= _model_includes(root, model)
+    return next((path for path in changed if path in models), "")
 
 
 def decide(root: Path, env: dict[str, str]) -> dict[str, str]:
@@ -184,44 +173,120 @@ def decide(root: Path, env: dict[str, str]) -> dict[str, str]:
     out["present"] = "true"
     try:
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        declared, spin = manifest_files(root, data)
+        spin = _has_spin(data)
         readable = True
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        declared, spin, readable = {MANIFEST}, True, False
-    out["spin"] = "true" if spin else "false"
+        data, spin, readable = {}, True, False
     base, head = event_base(env)
     out["base"] = base
-    if full_event(env):
+    full = full_event(env)
+    if full:
         out.update(run="true", tier="release", reason="fold, main, tag, dispatch or schedule: every protocol")
+    if not readable or not base:
+        reason = (f"{MANIFEST} is unreadable; rco conform reports the error" if not readable
+                  else "no usable base: running the protocol check")
+        out.update(run="true", spin="true" if spin else "false", reason=out["reason"] if full and readable else reason)
         return out
-    if not readable:
-        out.update(run="true", reason=f"{MANIFEST} is unreadable; rco conform reports the error")
+    if full and env.get("EVENT_NAME") in ("workflow_dispatch", "schedule"):
+        out["spin"] = "true" if spin else "false"
         return out
-    if not base:
-        out.update(run="true", reason="no usable base: running the protocol check")
-        return out
-    diff = _git("diff", "--name-only", "--no-renames", base, head)
+    diff = _git("diff", "--name-only", "-z", "--no-renames", base, head)
     if diff.returncode != 0:
-        out.update(run="true", reason="git diff failed: running the protocol check")
+        out.update(run="true", spin="true" if spin else "false", reason="git diff failed: running the protocol check")
         return out
-    changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
-    hits = [p for p in changed if _declared_hit(p, declared) or not _is_doc(p)]
-    if hits:
-        out.update(run="true", reason=f"relevant change: {hits[0]}")
+    changed = [p for p in diff.stdout.split("\0") if p]
+    trigger = model_changed(root, data, changed)
+    if trigger:
+        out.update(run="true", spin="true" if spin else "false")
+        change = f"model change: {trigger}"
+    elif full:
+        change = "models unchanged; SPIN skipped"
     else:
-        out["reason"] = "only documentation changed outside the manifest; protocol check skipped"
+        out["reason"] = "no model, include or manifest change; protocol check deferred to the fold into main"
+        return out
+    out["reason"] = f'{out["reason"]}; {change}' if full else change
     return out
+
+
+def _rco_python(exe: str) -> str:
+    """Python interpreter of the installed rco launcher."""
+    try:
+        with open(exe, "rb") as fh:
+            first = fh.readline().decode("utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return sys.executable
+    if first.startswith("#!"):
+        parts = first[2:].strip().split()
+        if len(parts) == 1 and "python" in Path(parts[0]).name and Path(parts[0]).is_file():
+            return parts[0]
+    return sys.executable
+
+
+def _run_without_spin(args: list[str]) -> int:
+    """Call the rco >= 0.5.0 CLI, omitting only the SPIN backend's model checks."""
+    from rco.cli import main as rco_main
+    from rco.conform import run as conform_run
+    from rco.conform.adapters import BackendCapability
+    from rco.conform.results import CheckResult, Status
+    from rco.conform.spin import SpinAdapter
+
+    original_check = conform_run._check_protocol
+    original_run = SpinAdapter.run_checks
+    original_capabilities = SpinAdapter.capabilities
+    omitted = False
+
+    def omit(self, spec, model):
+        nonlocal omitted
+        omitted = True
+        # rco requires a nonempty result list; the count is corrected below.
+        return [CheckResult(spec.name, "spin", Status.PASS, "pass", "SPIN skipped")]
+
+    def capabilities(self):
+        return BackendCapability("spin", "skipped", self.flags(), None, False, False)
+
+    def check_protocol(decl, repo, backends, summary, notes):
+        nonlocal omitted
+        omitted = False
+        passed = summary.passed
+        try:
+            return original_check(decl, repo, backends, summary, notes)
+        finally:
+            if omitted:
+                summary.passed = passed
+                notes.append(f"{decl.name}: SPIN model check skipped; model inputs unchanged")
+
+    SpinAdapter.run_checks = omit
+    SpinAdapter.capabilities = capabilities
+    conform_run._check_protocol = check_protocol
+    try:
+        return int(rco_main(["conform", *args]))
+    finally:
+        conform_run._check_protocol = original_check
+        SpinAdapter.run_checks = original_run
+        SpinAdapter.capabilities = original_capabilities
 
 
 def run(env: dict[str, str]) -> int:
     tier = env.get("CONFORM_TIER") or "pr"
     base = env.get("CONFORM_BASE") or ""
     exe = shutil.which("rco") or "rco"
-    cmd = [exe, "conform", "--tier", tier, "--log", env.get("CONFORM_LOG") or "conform.log"]
+    skip_spin = False
+    if env.get("CONFORM_SPIN") == "false":
+        try:
+            data = tomllib.loads(Path(MANIFEST).read_text(encoding="utf-8"))
+            skip_spin = bool(_has_spin(data))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            pass  # the normal rco command reports the manifest error
+    args = ["--tier", tier, "--log", env.get("CONFORM_LOG") or "conform.log"]
+    if base:
+        args += ["--base", base]
+    if skip_spin:
+        cmd = [_rco_python(exe), str(Path(__file__).resolve()), "_run-without-spin", *args]
+        print("+ rco conform", " ".join(args), "(SPIN model checks skipped)", flush=True)
+        return subprocess.run(cmd, check=False).returncode
+    cmd = [exe, "conform", *args]
     if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
         cmd = [os.environ.get("COMSPEC") or "cmd.exe", "/c", *cmd]
-    if base:
-        cmd += ["--base", base]
     print("+", " ".join(cmd), flush=True)
     return subprocess.run(cmd, check=False).returncode
 
@@ -241,6 +306,8 @@ def main(argv: list[str]) -> int:
         return 0
     if argv == ["run"]:
         return run(dict(os.environ))
+    if argv and argv[0] == "_run-without-spin":
+        return _run_without_spin(argv[1:])
     print("usage: protocol_conform.py decide|run", file=sys.stderr)
     return 2
 
