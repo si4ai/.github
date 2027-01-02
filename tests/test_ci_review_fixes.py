@@ -123,7 +123,11 @@ class TestItem2CoreJobsFailClosed(unittest.TestCase):
         text = (ROOT / ".github" / "workflows" / "ci-core.yml").read_text(encoding="utf-8")
         jobs_section = text.split("\njobs:\n", 1)[1]
         defined = set(re.findall(r"^  ([a-z0-9_]+):\s*$", jobs_section, re.MULTILINE))
-        self.assertEqual(cc.CORE_IMPLEMENTED_JOBS, defined)
+        # protocol_conformance (shared rco conform) is implemented in ci-core.yml
+        # but stays out of CORE_JOBS while caller repos still run their own job
+        # of that name; core_gate judges it directly.
+        self.assertEqual(cc.CORE_IMPLEMENTED_JOBS, defined - {"protocol_conformance"})
+        self.assertIn("protocol_conformance", defined)
 
 
 class TestItem3And4ReusePass(unittest.TestCase):

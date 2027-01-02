@@ -529,6 +529,34 @@ def judge_caller(
     return probs
 
 
+SHARED_CONFORM_JOB = "protocol_conformance"
+
+
+def judge_shared_conform(needs: dict) -> list[str]:
+    """Judge the shared ci-core protocol_conformance job (rco conform).
+
+    The job is not planned through ci/gate.toml: caller repos may still plan
+    and run their own protocol_conformance job, and the plan is shared with
+    their caller gate. core_gate judges the shared job directly instead. It
+    runs whenever select succeeded and pre-CI passed, and skips itself
+    internally when the repo has no conformance.toml, so it must be success
+    then. When select failed or pre-CI failed, a skipped job is expected and
+    the gate is already red for that earlier failure.
+    """
+    if SHARED_CONFORM_JOB not in needs:
+        return []
+    got = (needs.get(SHARED_CONFORM_JOB) or {}).get("result")
+    if got == "success":
+        return []
+    sel = (needs.get("select") or {}).get("result")
+    hyg = (needs.get("hygiene") or {}).get("result")
+    hid = (needs.get("hidden_code") or {}).get("result")
+    pre_ok = sel == "success" and hyg in ("success", "skipped") and hid in ("success", "skipped")
+    if got == "skipped" and not pre_ok:
+        return []
+    return [f"{SHARED_CONFORM_JOB} is {got}, expected success"]
+
+
 def _write_outputs(pairs: list[tuple[str, str]]) -> None:
     out = os.environ.get("GITHUB_OUTPUT", "")
     for name, value in pairs:
@@ -605,6 +633,7 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "judge":
         needs = json.loads(os.environ.get("NEEDS") or "{}")
+        all_needs = needs
         raw = os.environ.get("PLAN") or ""
         try:
             planned = json.loads(raw) if raw else None
@@ -627,10 +656,17 @@ def main(argv: list[str]) -> int:
             # instead of vanishing silently; only non-core custom jobs are left
             # to the caller's ci_gate.
             effective_planned = [j for j in planned if j in cc.CORE_JOBS]
+            # The shared protocol_conformance job is judged by
+            # judge_shared_conform below, not against the plan: caller repos
+            # may still plan their own job of that name.
+            if SHARED_CONFORM_JOB in needs:
+                needs = {k: v for k, v in needs.items() if k != SHARED_CONFORM_JOB}
         else:
             effective_planned = planned
         reused, reuse_probs = verify_reuse(needs, effective_planned, dict(os.environ))
         probs = judge(needs, effective_planned, reused) + reuse_probs
+        if core_only:
+            probs += judge_shared_conform(all_needs)
         print("plan:", raw or "(none)")
         for job, info in sorted(needs.items()):
             note = " (passed earlier on the same fingerprint)" if job in reused else ""
