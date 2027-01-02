@@ -96,12 +96,27 @@ or `core / pack` result. Only when there is none does it use the legacy
 Each OS matrix leg can look up its own earlier pass inside `pytest_os.yml`.
 One reuse-pass call can cover several Python versions with `job-python-versions`.
 
+`pytest_windows` in `ci-core.yml` is a matrix. `--leg-reuse` writes the leg's
+v2 `key`, and the leg records that key as a step name only after its tests
+pass (or it is not reused). The `reuse` job skips the whole Windows matrix
+only when every version in `python_versions` (`REUSE_OS_PYTHON_VERSIONS`)
+has a newest conclusive pass for that fingerprint. One failed or missing leg
+means the matrix runs, and each leg still skips itself when its own earlier
+pass matches.
+
+`pytest_os.yml` copies `reuse_pass.py` and `_toml_compat.py` together into
+`RUNNER_TEMP` before it deletes the shared checkout. Copying `reuse_pass.py`
+alone made the fingerprint steps fail with `No module named '_toml_compat'`.
+
 ## Never skips
 
 A run never skips DURING `workflow_dispatch`, `schedule` or
 `pull_request_target`, or during a pull request from a fork (or with an
 unknown head repo or base branch). Manual and off-peak scheduled runs
 always execute fresh and record their v2 fingerprint when they pass.
+Exception: an OS matrix leg (`--leg-reuse` in `ci-core.yml` `pytest_windows`
+and in `pytest_os.yml`) on a `schedule` run may skip when the same v2
+fingerprint already passed. A scheduled leg whose inputs changed runs again.
 
 **Policy #3.** A pull request from the same repository may reuse matching
 passes, including a direct pull request into `main`. `--never-base` is an

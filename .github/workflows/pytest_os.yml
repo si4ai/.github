@@ -273,6 +273,7 @@ jobs:
           set -euo pipefail
           cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
           cp .si4ai-github/tools/reuse_pass.py "$RUNNER_TEMP/reuse_pass.py"
+          cp .si4ai-github/tools/_toml_compat.py "$RUNNER_TEMP/_toml_compat.py"
           rm -rf .si4ai-github
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -421,6 +422,7 @@ jobs:
           set -euo pipefail
           cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
           cp .si4ai-github/tools/reuse_pass.py "$RUNNER_TEMP/reuse_pass.py"
+          cp .si4ai-github/tools/_toml_compat.py "$RUNNER_TEMP/_toml_compat.py"
           rm -rf .si4ai-github
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -569,6 +571,7 @@ jobs:
           set -euo pipefail
           cp .si4ai-github/tools/run_os_pytest.py "$RUNNER_TEMP/run_os_pytest.py"
           cp .si4ai-github/tools/reuse_pass.py "$RUNNER_TEMP/reuse_pass.py"
+          cp .si4ai-github/tools/_toml_compat.py "$RUNNER_TEMP/_toml_compat.py"
           rm -rf .si4ai-github
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

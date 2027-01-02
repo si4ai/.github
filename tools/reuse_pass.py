@@ -1206,7 +1206,25 @@ def leg_reuse(args, env, fetch, root, emit, use_v2: bool, scope_mode: str) -> in
     if job not in OS_REUSE_JOBS:
         print("reuse: --leg-reuse must be an OS job", file=sys.stderr)
         return 2
+    version = (args.leg_python or env.get("REUSE_LEG_PYTHON") or "").strip()
+    if not version:
+        version = platform.python_version()
+    # ci-core.yml names the recording step after this output. Without it the
+    # Windows leg never records its fingerprint and no later run can reuse it.
+    if use_v2:
+        emit("key", input_key_for(
+            job,
+            input_hash(root, job),
+            os_name=_os_from_env(env),
+            py_version=minor_python_version(version),
+            scope_mode=scope_mode or "selected",
+        ))
     no = refusal(env, args.never_base, scope_mode=scope_mode if use_v2 else "")
+    # The daily off-peak OS schedule reruns unchanged trees. An OS leg may skip
+    # on a schedule when the same v2 fingerprint already passed. Manual
+    # workflow_dispatch still runs fresh.
+    if no and use_v2 and env.get("EVENT_NAME", "") == "schedule":
+        no = ""
     if no:
         print("reuse: " + no + "; this leg runs")
         return 0
@@ -1215,9 +1233,6 @@ def leg_reuse(args, env, fetch, root, emit, use_v2: bool, scope_mode: str) -> in
     if not (repo and head and (token or fetch)):
         print("reuse: GITHUB_REPOSITORY, HEAD_SHA and GH_TOKEN are required", file=sys.stderr)
         return 2
-    version = (args.leg_python or env.get("REUSE_LEG_PYTHON") or "").strip()
-    if not version:
-        version = platform.python_version()
     digest = input_hash(root, job)
     scope = scope_mode or "selected"
     get = CachedFetch(fetch or (lambda path: http_fetch(path, token)))
