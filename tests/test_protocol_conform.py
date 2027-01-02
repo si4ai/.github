@@ -159,9 +159,21 @@ class TestRun(unittest.TestCase):
     def test_run_passes_tier_base_and_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             bindir = Path(td)
-            fake = bindir / "rco"
-            fake.write_text('#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\nexit 1\n', encoding="utf-8")
-            fake.chmod(0o755)
+            # a fake rco that records its arguments; a .cmd launcher on Windows
+            stub = bindir / "rco_stub.py"
+            stub.write_text(
+                "import sys\nfrom pathlib import Path\n"
+                "Path(__file__).with_name('args').write_text('\\n'.join(sys.argv[1:]), encoding='utf-8')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                (bindir / "rco.cmd").write_text(
+                    f'@echo off\r\n"{sys.executable}" "{stub}" %*\r\nexit /b %ERRORLEVEL%\r\n', encoding="utf-8")
+            else:
+                fake = bindir / "rco"
+                fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub}" "$@"\n', encoding="utf-8")
+                fake.chmod(0o755)
             env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ.get("PATH", ""),
                        CONFORM_TIER="release", CONFORM_BASE="abc123", CONFORM_LOG=str(bindir / "c.log"))
             proc = subprocess.run([sys.executable, str(TOOLS / "protocol_conform.py"), "run"],
