@@ -135,7 +135,7 @@ When a change touches code, `tools/gate_plan.py select` asks `rco tests`
 (rco 0.4.10) for the tests that cover it and runs those together with any
 tests mapped by `[path_map]`. If `rco tests` returns zero tests or fails,
 or no selector ran, the planner falls back to the full pytest suite.
-Changed tests with no code change run those tests. Non-code changes keep
+Changed tests with no code change run those tests. Deleted test files are removed from the selected tests; if every selected test was deleted, the full suite runs. Non-code changes keep
 `pytest_mode=none` unless they map to a test.
 
 Before a heavy job starts, `reuse` looks for an earlier pass with the
