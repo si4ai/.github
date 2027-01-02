@@ -661,7 +661,7 @@ merge-gate status. Gardener posts at most one comment per reviewed sha.
 The comment uses a compact fixed schema:
 
 - verdict: `CLEAN`, `PASS WITH WARNINGS` or `FAIL`.
-- measurement type: `tool-level`, `cold-agent` or `unmeasured`.
+- measurement type: `cold-agent-ab`, or `unmeasured` with the reason.
 - `measured_sha` and `pr_head_sha`: note a bump-only diff, or flag the
   comment stale if code changed.
 - a summary of checks and timings.
