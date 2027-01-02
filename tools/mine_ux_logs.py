@@ -64,9 +64,26 @@ def ts(v):
     except (ValueError, OverflowError, OSError):
         return None
 
+_WIN_PATH_START = r"(?:[A-Za-z]:\\|\\\\(?=[^\\/\s])|\.\.?\\)"
+_COMMAND_PARTS = re.compile(
+    r"""'[^']*'|"[^"]*"|(?<![^\s=;&|])""" + _WIN_PATH_START + r"""[^\s'";&|]*"""
+)
+
+def literal_windows_paths(s):
+    # POSIX shlex removes backslashes; keep them in Windows paths while
+    # retaining normal quote parsing and other POSIX escape sequences.
+    def protect(m):
+        part = m.group(0)
+        if part.startswith("'"):
+            return part
+        if part.startswith('"') and not re.match(_WIN_PATH_START, part[1:]):
+            return part
+        return part.replace("\\", "\\\\")
+    return _COMMAND_PARTS.sub(protect, s)
+
 def split(s):
     try:
-        return shlex.split(s)
+        return shlex.split(literal_windows_paths(s), posix=True)
     except ValueError:
         return s.split()
 
@@ -135,7 +152,7 @@ def shell_command(text, depth=0):
         return None
     # shlex punctuation separates commands while preserving quoted separators.
     try:
-        lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|")
+        lex = shlex.shlex(literal_windows_paths(text.replace("\n", " ; ")), posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
         lex.commenters = ""
         tokens = list(lex)
@@ -773,7 +790,13 @@ def mine(a):
                         continue
                     raw = next((row[k] for k in ("ts", "timestamp", "time", "created_at") if row.get(k) is not None), None)
                     t = ts(raw)
-                    if not start <= (st.st_mtime if t is None else t) < end:
+                    if t is None and not a.until:
+                        # The file existed when this live read occurred.
+                        # Its filesystem timestamp can be ahead of time.time()
+                        # (notably on Windows), so retain its untimed rows.
+                        if st.st_mtime < start:
+                            continue
+                    elif not start <= (st.st_mtime if t is None else t) < end:
                         continue
                     if excluded:
                         desk = row.get("desk") or row.get("agent")
@@ -847,7 +870,7 @@ def aed_python():
             with resolved.open("rb") as f:
                 first = f.readline(512).decode("utf8", "replace").strip()
             if first.startswith("#!"):
-                parts = shlex.split(first[2:])
+                parts = shlex.split(literal_windows_paths(first[2:]), posix=True)
                 if parts and Path(parts[0]).name == "env":
                     parts = [x for x in parts[1:] if x != "-S"]
                     found = shutil.which(parts[0]) if parts else None

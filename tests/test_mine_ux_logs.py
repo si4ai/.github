@@ -179,6 +179,48 @@ class MineUxLogs(unittest.TestCase):
         self.assertEqual(request["exclude_desk"], ["gardener"])
         self.assertEqual(request["config"], "aed.toml")
 
+    def test_live_untimed_shadow_rows_with_filesystem_clock_skew(self):
+        shadow = self.work / ".rco" / "shadow" / "rco_concepts.jsonl"
+        data = shadow.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        shadow.write_bytes(data)
+        now = self.now
+        later = now + 0.016
+        os.utime(shadow, (later, later))
+        with mock.patch.object(miner.time, "time", return_value=now):
+            d = self.report()
+            self.assertEqual(d["rco_shadow"]["rows"], 4)
+            self.assertEqual(d["rco_shadow"]["untimed_rows"], 1)
+            excluded = self.report("--exclude-desk", "gardener", "--exclude-desk", "release")
+            self.assertEqual(excluded["rco_shadow"]["rows"], 2)
+            self.assertEqual(excluded["rco_shadow"]["untimed_rows"], 1)
+
+            until = dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat()
+            bounded = self.report("--until", until)
+            self.assertEqual(bounded["rco_shadow"]["rows"], 3)
+            self.assertEqual(bounded["rco_shadow"]["untimed_rows"], 0)
+
+            old = now - 30 * 86400
+            os.utime(shadow, (old, old))
+            self.assertEqual(self.report()["rco_shadow"]["rows"], 0)
+
+    def test_preserves_windows_command_paths(self):
+        cases = [
+            (r"C:\Tools\rco.exe tests", [r"C:\Tools\rco.exe", "tests"]),
+            ('"C:\\Program Files\\rco.exe" tests', [r"C:\Program Files\rco.exe", "tests"]),
+            (r"'C:\Program Files\rco.exe' tests", [r"C:\Program Files\rco.exe", "tests"]),
+            (r"\\server\share\rco.exe tests", [r"\\server\share\rco.exe", "tests"]),
+            (r".\rco.exe tests", [r".\rco.exe", "tests"]),
+            (r'rco tests --file=C:\Tools\data', ["rco", "tests", r"--file=C:\Tools\data"]),
+            (r"rco two\ words", ["rco", "two words"]),
+            ('rco "two words"', ["rco", "two words"]),
+        ]
+        for command, expected in cases:
+            with self.subTest(command=command):
+                self.assertEqual(miner.split(command), expected)
+        for command in (r"C:\Tools\rco.exe tests", '"C:\\Program Files\\rco.exe" tests'):
+            self.assertEqual(miner.direct(miner.split(command)), ("rco tests", False))
+            self.assertEqual(miner.shell_command(command), ("rco tests", False))
+
     def test_redacts_secrets_and_personal_data(self):
         private = [
             "person@" + "example.org",

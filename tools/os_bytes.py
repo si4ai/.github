@@ -15,6 +15,11 @@ fails on them):
   separators. Pass posix= explicitly (posix=False keeps backslashes).
   Checked in source and test files alike; paths in os_bytes_allow are skipped.
 
+In a range scan, a historical portability finding is cleared when the final
+head no longer has that kind of finding at the same path (or the file is
+deleted). This permits forward fixes without rewriting history. Other
+hygiene findings in history are unchanged.
+
 Byte-order marks are already reported by check_hygiene itself.
 
 Not blocking: text open()/read_text()/write_text() without encoding=.

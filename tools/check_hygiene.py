@@ -1106,6 +1106,7 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
     allow, vocab = _word_sets(root, cfg)
     deny = deny_words(root, cfg)
     findings: list[Finding] = []
+    portability: list[tuple[int, str]] = []
     for rev in _rev_list(root, base, head):
         short = rev[:12]
         findings.extend(_commit_findings(root, rev, allow, vocab, deny, cfg))
@@ -1124,12 +1125,35 @@ def scan_range(root: Path, base: str, head: str, cfg: HygieneConfig) -> list[Fin
                 findings.append(Finding(kind="byte-order mark", where=f"git commit {short}: {entry.path}:1"))
             if not path_is_under(entry.path, cfg.exclude):
                 for kind, line in os_bytes.blob_findings(entry.path, blob, cfg.os_bytes_allow):
+                    portability.append((len(findings), entry.path))
                     findings.append(Finding(kind=kind, where=f"git commit {short}: {entry.path}:{line}"))
         findings.extend(_located_findings(
             f"git commit {short} diff", added, [_historical(loc, short) for loc in locations],
             allow, vocab, deny=deny, addresses=cfg.addresses, shadow_source="range",
         ))
-    return findings
+    # Portability depends on the resulting tree. Allow a forward commit to
+    # correct CRLF or shlex issues; secrets and personal data in history
+    # remain blocking regardless of later changes.
+    if not portability:
+        return findings
+    final: dict[str, set[str]] = {}
+    corrected: set[int] = set()
+    for index, path in portability:
+        if path not in final:
+            raw = _git(root, "--literal-pathspecs", "ls-tree", "-z", head, "--", path)
+            current: set[str] = set()
+            for record in raw.split(b"\0"):
+                if not record:
+                    continue
+                meta, _ = record.split(b"\t", 1)
+                mode, _, oid = meta.decode("ascii").split(" ", 2)
+                if mode.startswith("100"):
+                    blob = _git(root, "cat-file", "blob", oid)
+                    current.update(kind for kind, _ in os_bytes.blob_findings(path, blob, cfg.os_bytes_allow))
+            final[path] = current
+        if findings[index].kind not in final[path]:
+            corrected.add(index)
+    return [item for index, item in enumerate(findings) if index not in corrected]
 
 
 def _staged_paths(root: Path) -> list[_RawEntry]:

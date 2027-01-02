@@ -194,6 +194,46 @@ class RepoTests(unittest.TestCase):
         self.assertIn("shlex.split without posix= in git commit", proc.stdout)
         self.assertIn("src/cli.py:2", proc.stdout)
 
+    def test_range_allows_forward_fix_of_portability_findings(self):
+        self.write("src/cli.py", b"import shlex" + CRLF + b"cmd = shlex.split(raw)" + CRLF)
+        self.commit("introduce portability issues")
+        before = self.run_cli("--base", self.base, "--strict")
+        self.assertEqual(before.returncode, 1, before.stdout + before.stderr)
+        self.assertIn("shlex.split without posix=", before.stdout)
+        self.assertIn("carriage-return line ending (CRLF)", before.stdout)
+
+        self.write("src/cli.py", b"import shlex\ncmd = shlex.split(raw)\n")
+        self.commit("fix line endings only")
+        partial = self.run_cli("--base", self.base, "--strict")
+        self.assertEqual(partial.returncode, 1, partial.stdout + partial.stderr)
+        self.assertIn("shlex.split without posix=", partial.stdout)
+        self.assertNotIn("carriage-return line ending", partial.stdout)
+
+        self.write("src/cli.py", b"import shlex\ncmd = shlex.split(raw, posix=1)\n")
+        self.commit("fix command parsing")
+        after = self.run_cli("--base", self.base, "--strict")
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+
+    def test_forward_fix_keeps_historical_sensitive_findings(self):
+        address = "historical data"
+        self.write("src/cli.py", b"\xef\xbb\xbf" + ("import shlex\ncmd = shlex.split(raw)\n# " + address + "\n").encode())
+        self.commit("introduce findings")
+        self.write("src/cli.py", b"import shlex\ncmd = shlex.split(raw, posix=1)\n")
+        self.commit("fix findings")
+        proc = self.run_cli("--base", self.base, "--strict")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("byte-order mark in git commit", proc.stdout)
+        self.assertIn("git commit", proc.stdout)
+        self.assertNotIn("shlex.split without posix=", proc.stdout)
+
+    def test_range_ignores_portability_findings_in_deleted_file(self):
+        self.write("src/cli.py", b"import shlex\ncmd = shlex.split(raw)\n")
+        self.commit()
+        (self.repo / "src/cli.py").unlink()
+        self.commit("remove file")
+        proc = self.run_cli("--base", self.base, "--strict")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_clean_change_passes_strict(self):
         self.write("src/cli.py", b"import shlex\ncmd = shlex.split(raw, posix=1)\n")
         self.write("docs/notes.md", b"one\ntwo\n")
